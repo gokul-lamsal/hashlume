@@ -1,5 +1,7 @@
 const DEFAULT_POOL_STATS_URL = "https://api.hashlume.xyz/pool/stats";
 const CACHE_MS = 20000;
+const UPSTREAM_TIMEOUT_MS = 4500;
+const WARM_SAMPLE_MS = 1000;
 
 let cache = {
   at: 0,
@@ -18,17 +20,24 @@ function sleep(ms) {
 }
 
 async function fetchStats() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
   const upstream = process.env.POOL_STATS_URL || DEFAULT_POOL_STATS_URL;
-  const response = await fetch(upstream, {
-    headers: { accept: "application/json" },
-    cache: "no-store",
-  });
+  try {
+    const response = await fetch(upstream, {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+      signal: controller.signal,
+    });
 
-  if (!response.ok) {
-    throw new Error(`Pool API returned HTTP ${response.status}`);
+    if (!response.ok) {
+      throw new Error(`Pool API returned HTTP ${response.status}`);
+    }
+
+    return response.json();
+  } finally {
+    clearTimeout(timeout);
   }
-
-  return response.json();
 }
 
 function baseAddress(address = "") {
@@ -132,7 +141,7 @@ async function getPublicStats() {
   const first = await fetchStats();
   if (!previousSample) {
     calculateRates(first, Date.now());
-    await sleep(2000);
+    await sleep(WARM_SAMPLE_MS);
   }
 
   const latest = await fetchStats();
