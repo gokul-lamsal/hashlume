@@ -30,6 +30,7 @@ const DEFAULT_STATS_URL = import.meta.env.VITE_POOL_STATS_URL || "/api/stats";
 const STRATUM_URL = import.meta.env.VITE_STRATUM_URL || "stratum+tcp://midstate.hashlume.xyz:3333";
 const POOL_ADDRESS = import.meta.env.VITE_POOL_ADDRESS || "48ce3e47b564f7d572f4a2305e466e454c77ea16276e4405eb06acc0487dcff0";
 const HASHRATE_WINDOW_MS = 60 * 1000;
+const TWO_256 = 1n << 256n;
 const BOOKMARKED_MINERS_KEY = "hashlume-bookmarked-miners";
 const MINER_DOWNLOADS = [
   {
@@ -339,7 +340,7 @@ function calculateRollingRates(data, now, snapshots) {
   if (snapshots.length < 2) return { pool: 0, miners: new Map() };
   const oldest = snapshots[0];
   const elapsed = (now - oldest.at) / 1000;
-  const hashesPerShare = BigInt(Math.max(0, Math.trunc(Number(data.hashes_per_share || data.hashesPerShare || 0))));
+  const hashesPerShare = hashesPerShareFromStats(data);
   if (elapsed <= 0 || hashesPerShare <= 0) return { pool: 0, miners: new Map() };
 
   const poolDelta = total - oldest.total;
@@ -353,6 +354,18 @@ function calculateRollingRates(data, now, snapshots) {
     pool: poolDelta > 0n ? Number(poolDelta * hashesPerShare) / elapsed : 0,
     miners: minerRates,
   };
+}
+
+function hashesPerShareFromStats(data) {
+  const direct = data.hashes_per_share || data.hashesPerShare;
+  if (direct) return BigInt(Math.max(0, Math.trunc(Number(direct))));
+
+  try {
+    const shareTarget = BigInt(`0x${data.share_target || "0"}`);
+    return shareTarget > 0n ? TWO_256 / shareTarget : 0n;
+  } catch {
+    return 0n;
+  }
 }
 
 function App() {

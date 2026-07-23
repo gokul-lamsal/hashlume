@@ -208,6 +208,7 @@ function minerDetails(stats, address, rates) {
     active_miners: stats.active_miners,
     block_reward: stats.block_reward,
     block_time_secs: stats.block_time_secs,
+    hashes_per_share: stats.hashes_per_share,
     network_hashrate: stats.network_hashrate,
     network_height: stats.network_height,
     network_target: stats.network_target,
