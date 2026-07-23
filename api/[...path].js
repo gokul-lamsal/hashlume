@@ -1,5 +1,5 @@
 const DEFAULT_POOL_STATS_URL = "https://api.hashlume.xyz/pool/stats";
-const CACHE_MS = 5000;
+const CACHE_MS = 20000;
 
 let cache = {
   at: 0,
@@ -96,7 +96,7 @@ function minerDetails(stats, address) {
 function json(res, status, body) {
   res.statusCode = status;
   res.setHeader("content-type", "application/json; charset=utf-8");
-  res.setHeader("cache-control", "s-maxage=5, stale-while-revalidate=25");
+  res.setHeader("cache-control", "s-maxage=20, stale-while-revalidate=60");
   res.end(JSON.stringify(body));
 }
 
