@@ -27,7 +27,7 @@ import {
 import "./styles.css";
 
 const DEFAULT_STATS_URL = import.meta.env.VITE_POOL_STATS_URL || "/api/stats";
-const STRATUM_URL = import.meta.env.VITE_STRATUM_URL || "stratum+tcp://api.hashlume.xyz:3333";
+const STRATUM_URL = import.meta.env.VITE_STRATUM_URL || "stratum+tcp://midstate.hashlume.xyz:3333";
 const POOL_ADDRESS = import.meta.env.VITE_POOL_ADDRESS || "48ce3e47b564f7d572f4a2305e466e454c77ea16276e4405eb06acc0487dcff0";
 const BOOKMARKED_MINERS_KEY = "hashlume-bookmarked-miners";
 const MINER_DOWNLOADS = [
