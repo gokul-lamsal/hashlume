@@ -27,7 +27,9 @@ import {
 import "./styles.css";
 
 const DEFAULT_STATS_URL = import.meta.env.VITE_POOL_STATS_URL || "/api/stats";
+const SOLO_STATS_URL = import.meta.env.VITE_SOLO_STATS_URL || "/api/solo/stats";
 const STRATUM_URL = import.meta.env.VITE_STRATUM_URL || "stratum+tcp://midstate.hashlume.xyz:3333";
+const SOLO_STRATUM_URL = import.meta.env.VITE_SOLO_STRATUM_URL || "stratum+tcp://midstate.hashlume.xyz:4444";
 const POOL_ADDRESS = import.meta.env.VITE_POOL_ADDRESS || "48ce3e47b564f7d572f4a2305e466e454c77ea16276e4405eb06acc0487dcff0";
 const HASHRATE_WINDOW_MS = 60 * 1000;
 const TWO_256 = 1n << 256n;
@@ -47,8 +49,8 @@ const MINER_DOWNLOADS = [
 const MINER_OPTIONS = [
   {
     flag: "-o, --pool",
-    value: "stratum+tcp://midstate.hashlume.xyz:3333",
-    description: "Pool Stratum endpoint.",
+    value: "Pool :3333 / Solo :4444",
+    description: "Selected Stratum endpoint. Pool is shared-score PPLNS; Solo pays the finder minus pool fee.",
   },
   {
     flag: "-a, --address",
@@ -101,10 +103,26 @@ const MINER_OPTIONS = [
     description: "Print detailed Stratum messages for connection and share troubleshooting.",
   },
 ];
+const MINING_MODES = [
+  {
+    id: "pool",
+    label: "Pool",
+    endpoint: STRATUM_URL,
+    title: "Score-Based PPLNS",
+    description: "Each accepted block pays miners by their active share weight for that block.",
+  },
+  {
+    id: "solo",
+    label: "Solo",
+    endpoint: SOLO_STRATUM_URL,
+    title: "Solo Finder Payout",
+    description: "The miner who finds the block receives the block reward minus pool fee.",
+  },
+];
 
 const navItems = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "miners", label: "Miners", icon: Users },
+  { id: "pool-overview", label: "Pool Overview", icon: LayoutDashboard },
+  { id: "solo-overview", label: "Solo Overview", icon: Pickaxe },
   { id: "blocks", label: "Blocks", icon: Blocks },
   { id: "connect", label: "Connect", icon: Terminal },
 ];
@@ -137,7 +155,7 @@ function formatHashrate(value) {
 
 function formatLiveHashrate(value) {
   const n = Number(value);
-  return Number.isFinite(n) && n > 0 ? formatHashrate(n) : <InlineSkeleton label="Sampling" />;
+  return Number.isFinite(n) && n > 0 ? formatHashrate(n) : "0 H/s";
 }
 
 function formatMds(value) {
@@ -191,9 +209,40 @@ function currentEffort(stats) {
   }
 }
 
-function minerAddressFromPath(pathname) {
-  const match = pathname.match(/^\/miner\/([a-f0-9]{64,72})\/?$/i);
-  return match ? match[1].toLowerCase() : "";
+function expectedSharesForTarget(networkTargetHex, shareTargetHex) {
+  try {
+    const networkTarget = BigInt(`0x${networkTargetHex || "0"}`);
+    const shareTarget = BigInt(`0x${shareTargetHex || "0"}`);
+    if (shareTarget <= 0n || networkTarget <= 0n) return 0;
+    return Number((shareTarget + networkTarget / 2n) / networkTarget);
+  } catch {
+    return 0;
+  }
+}
+
+function poolHashrateFromStats(stats, sampledRate = 0) {
+  const direct = Number(stats.pool_hashrate || stats.poolHashrate || stats.hashrate || 0);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+
+  const sampled = Number(sampledRate || 0);
+  if (Number.isFinite(sampled) && sampled > 0) return sampled;
+
+  const score = Number(stats.total_score || 0);
+  const hashesPerShare = Number(stats.hashes_per_share || stats.hashesPerShare || 0);
+  const latestBlock = (stats.recent_blocks || [])[0];
+  const latestTimestamp = Number(latestBlock?.timestamp || latestBlock?.block_ts || 0);
+  const latestMs = latestTimestamp > 10_000_000_000 ? latestTimestamp : latestTimestamp * 1000;
+  const elapsed = latestMs > 0 ? Math.max(1, (Date.now() - latestMs) / 1000) : 0;
+
+  return score > 0 && hashesPerShare > 0 && elapsed > 0 ? (score * hashesPerShare) / elapsed : 0;
+}
+
+function minerRouteFromPath(pathname) {
+  const modeMatch = pathname.match(/^\/miner\/(pool|solo)\/([a-f0-9]{64,72})\/?$/i);
+  if (modeMatch) return { mode: modeMatch[1].toLowerCase(), address: modeMatch[2].toLowerCase() };
+
+  const legacyMatch = pathname.match(/^\/miner\/([a-f0-9]{64,72})\/?$/i);
+  return legacyMatch ? { mode: "", address: legacyMatch[1].toLowerCase() } : { mode: "", address: "" };
 }
 
 function normalizeAddress(value = "") {
@@ -213,6 +262,61 @@ function findMinerByAddress(miners = [], address = "") {
   return miners.find((miner) => normalizeAddress(miner.address) === normalized)
     || miners.find((miner) => addressMatches(miner.address, normalized))
     || null;
+}
+
+function tagMiner(miner, mode, stats, rates) {
+  return {
+    ...miner,
+    mode,
+    sourceStats: stats,
+    sourceRates: rates,
+  };
+}
+
+function combinedMiners(poolStats, soloStats, poolRates, soloRates) {
+  return [
+    ...(poolStats?.miners || []).map((miner) => tagMiner(miner, "pool", poolStats, poolRates)),
+    ...(soloStats?.miners || []).map((miner) => tagMiner(miner, "solo", soloStats, soloRates)),
+  ];
+}
+
+function findMinerAcrossModes(poolStats, poolRates, soloStats, soloRates, address) {
+  const poolMiner = findMinerByAddress(poolStats?.miners || [], address);
+  if (poolMiner) return { miner: tagMiner(poolMiner, "pool", poolStats, poolRates), stats: poolStats, rates: poolRates, mode: "pool" };
+
+  const soloMiner = findMinerByAddress(soloStats?.miners || [], address);
+  if (soloMiner) return { miner: tagMiner(soloMiner, "solo", soloStats, soloRates), stats: soloStats, rates: soloRates, mode: "solo" };
+
+  return null;
+}
+
+function findMinerForMode(poolStats, poolRates, soloStats, soloRates, address, mode) {
+  if (mode === "solo") {
+    const miner = findMinerByAddress(soloStats?.miners || [], address);
+    return miner ? { miner: tagMiner(miner, "solo", soloStats, soloRates), stats: soloStats, rates: soloRates, mode: "solo" } : null;
+  }
+
+  if (mode === "pool") {
+    const miner = findMinerByAddress(poolStats?.miners || [], address);
+    return miner ? { miner: tagMiner(miner, "pool", poolStats, poolRates), stats: poolStats, rates: poolRates, mode: "pool" } : null;
+  }
+
+  return findMinerAcrossModes(poolStats, poolRates, soloStats, soloRates, address);
+}
+
+function tagBlock(block, mode, stats) {
+  return {
+    ...block,
+    mode,
+    sourceStats: stats,
+  };
+}
+
+function combinedBlocks(poolStats, soloStats) {
+  return [
+    ...(poolStats?.recent_blocks || []).map((block) => tagBlock(block, "pool", poolStats)),
+    ...(soloStats?.recent_blocks || []).map((block) => tagBlock(block, "solo", soloStats)),
+  ].sort((a, b) => Number(b.timestamp || b.block_ts || 0) - Number(a.timestamp || a.block_ts || 0));
 }
 
 function baseAddress(address = "") {
@@ -248,7 +352,16 @@ function useBookmarkedMiners() {
   const [bookmarks, setBookmarks] = useState(() => {
     try {
       const parsed = JSON.parse(localStorage.getItem(BOOKMARKED_MINERS_KEY) || "[]");
-      return Array.isArray(parsed) ? parsed.filter((item) => /^[a-f0-9]{64,72}$/i.test(item)) : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .map((item) => {
+          if (typeof item === "string") return { address: item.toLowerCase(), mode: "pool" };
+          return {
+            address: String(item.address || "").toLowerCase(),
+            mode: item.mode === "solo" ? "solo" : "pool",
+          };
+        })
+        .filter((item) => /^[a-f0-9]{64,72}$/i.test(item.address));
     } catch {
       return [];
     }
@@ -258,13 +371,14 @@ function useBookmarkedMiners() {
     localStorage.setItem(BOOKMARKED_MINERS_KEY, JSON.stringify(bookmarks));
   }, [bookmarks]);
 
-  function toggleBookmark(address) {
+  function toggleBookmark(address, mode = "pool") {
     const normalized = address?.trim().toLowerCase();
     if (!/^[a-f0-9]{64,72}$/.test(normalized)) return;
+    const normalizedMode = mode === "solo" ? "solo" : "pool";
     setBookmarks((current) => (
-      current.includes(normalized)
-        ? current.filter((item) => item !== normalized)
-        : [normalized, ...current]
+      current.some((item) => item.address === normalized && item.mode === normalizedMode)
+        ? current.filter((item) => item.address !== normalized || item.mode !== normalizedMode)
+        : [{ address: normalized, mode: normalizedMode }, ...current]
     ));
   }
 
@@ -370,37 +484,56 @@ function hashesPerShareFromStats(data) {
 
 function App() {
   const [theme, setTheme] = useTheme();
-  const [minerRoute, setMinerRoute] = useState(() => minerAddressFromPath(window.location.pathname));
-  const [view, setView] = useState(() => (minerAddressFromPath(window.location.pathname) ? "miner" : "overview"));
+  const initialMinerRoute = minerRouteFromPath(window.location.pathname);
+  const [minerRoute, setMinerRoute] = useState(() => initialMinerRoute.address);
+  const [minerRouteMode, setMinerRouteMode] = useState(() => initialMinerRoute.mode);
+  const [view, setView] = useState(() => (initialMinerRoute.address ? "miner" : "pool-overview"));
   const [query, setQuery] = useState("");
+  const [searchError, setSearchError] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
   const [bookmarkedMiners, toggleBookmark] = useBookmarkedMiners();
-  const statsUrl = view === "miner" && minerRoute ? `/api/miner/${minerRoute}` : DEFAULT_STATS_URL;
-  const { stats, rates, status, error, lastUpdated, refresh } = usePoolStats(statsUrl);
+  const poolStatsState = usePoolStats(DEFAULT_STATS_URL);
+  const soloStatsState = usePoolStats(SOLO_STATS_URL);
+  const overviewState = view === "solo-overview" ? soloStatsState : poolStatsState;
+  const stats = overviewState.stats || poolStatsState.stats || soloStatsState.stats;
+  const status = overviewState.status;
+  const error = overviewState.error;
+  const lastUpdated = overviewState.lastUpdated;
+  const refresh = () => {
+    poolStatsState.refresh();
+    soloStatsState.refresh();
+  };
 
   const filteredMiners = useMemo(() => {
-    const miners = stats?.miners || [];
+    const miners = combinedMiners(poolStatsState.stats, soloStatsState.stats, poolStatsState.rates, soloStatsState.rates);
     const q = query.trim().toLowerCase();
     if (!q) return miners;
     return miners.filter((miner) => addressMatches(miner.address, q) || miner.address.toLowerCase().includes(q));
-  }, [stats, query]);
+  }, [poolStatsState.stats, soloStatsState.stats, query]);
 
   const lastUpdatedLabel = lastUpdated ? new Date(lastUpdated).toLocaleTimeString() : "waiting";
   const stale = lastUpdated ? Date.now() - lastUpdated > 90000 : false;
-  const routedMiner = findMinerByAddress(stats?.miners || [], minerRoute);
+  const routedMinerMatch = findMinerForMode(poolStatsState.stats, poolStatsState.rates, soloStatsState.stats, soloStatsState.rates, minerRoute, minerRouteMode);
+  const routedMiner = routedMinerMatch?.miner || null;
+  const minerStatsState = minerRouteMode === "solo" ? soloStatsState : poolStatsState;
+  const showOverviewApiError = (view === "pool-overview" || view === "solo-overview") && error;
+  const showMinerApiError = view === "miner" && !minerStatsState.stats && minerStatsState.error;
 
   useEffect(() => {
     if (!routedMiner || !minerRoute || minerRoute.length <= 64) return;
     const base = displayMinerAddress(routedMiner);
-    window.history.replaceState({}, "", `/miner/${base}`);
+    const mode = routedMinerMatch?.mode || minerRouteMode || "pool";
+    window.history.replaceState({}, "", `/miner/${mode}/${base}`);
     setMinerRoute(base);
-  }, [routedMiner, minerRoute]);
+    setMinerRouteMode(mode);
+  }, [routedMiner, routedMinerMatch?.mode, minerRoute, minerRouteMode]);
 
   useEffect(() => {
     function syncRoute() {
-      const address = minerAddressFromPath(window.location.pathname);
-      setMinerRoute(address);
-      setView(address ? "miner" : "overview");
+      const route = minerRouteFromPath(window.location.pathname);
+      setMinerRoute(route.address);
+      setMinerRouteMode(route.mode);
+      setView(route.address ? "miner" : "pool-overview");
     }
     window.addEventListener("popstate", syncRoute);
     return () => window.removeEventListener("popstate", syncRoute);
@@ -409,18 +542,26 @@ function App() {
   function selectView(nextView) {
     if (window.location.pathname !== "/") window.history.pushState({}, "", "/");
     setMinerRoute("");
+    setMinerRouteMode("");
+    setSearchError("");
     setView(nextView);
   }
 
-  function openMiner(address) {
+  function openMiner(address, modeOverride = "") {
     const normalized = address.trim().toLowerCase();
     if (!/^[a-f0-9]{64,72}$/.test(normalized)) {
-      selectView("miners");
+      setSearchError("Enter a valid Midstate miner address.");
       return;
     }
-    const displayAddress = displayMinerAddress(findMinerByAddress(stats?.miners || [], normalized) || normalized);
-    window.history.pushState({}, "", `/miner/${displayAddress}`);
+    const preferredMode = modeOverride === "solo" || modeOverride === "pool"
+      ? modeOverride
+      : view === "solo-overview" ? "solo" : "pool";
+    const match = findMinerForMode(poolStatsState.stats, poolStatsState.rates, soloStatsState.stats, soloStatsState.rates, normalized, preferredMode);
+    const displayAddress = displayMinerAddress(match?.miner || normalized);
+    setSearchError("");
+    window.history.pushState({}, "", `/miner/${preferredMode}/${displayAddress}`);
     setMinerRoute(displayAddress);
+    setMinerRouteMode(preferredMode);
     setView("miner");
     setQuery("");
   }
@@ -434,13 +575,13 @@ function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <Brand stats={stats} status={status} />
+        <Brand stats={poolStatsState.stats || stats} status={status} />
         <nav className="nav-list">
           {navItems.map((item) => (
             <NavButton key={item.id} item={item} active={view === item.id} onClick={() => selectView(item.id)} />
           ))}
         </nav>
-        <MyMiners bookmarks={bookmarkedMiners} activeAddress={minerRoute} onOpen={openMiner} />
+        <MyMiners bookmarks={bookmarkedMiners} activeAddress={minerRoute} activeMode={minerRouteMode} onOpen={openMiner} />
         <div className="sidebar-footer">
           <MiniStat label="Pool fee" value={`${formatNumber(stats?.pool_fee_percent ?? 0, 2)}%`} />
           <MiniStat label="Address" value={shortHash(stats?.pool_address || POOL_ADDRESS, 7, 6)} mono />
@@ -452,10 +593,14 @@ function App() {
           <button className="icon-btn mobile-only" onClick={() => setMobileNav(true)} title="Open navigation">
             <Menu size={19} />
           </button>
-          <div className="search-box">
-            <Search size={17} />
-            <input value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={handleSearchKeyDown} placeholder="Search miner address" />
-          </div>
+          {(view === "pool-overview" || view === "solo-overview") ? (
+            <div className="search-box">
+              <Search size={17} />
+              <input value={query} onChange={(event) => { setQuery(event.target.value); setSearchError(""); }} onKeyDown={handleSearchKeyDown} placeholder="Search miner address" />
+            </div>
+          ) : (
+            <div className="topbar-spacer" />
+          )}
           <div className="topbar-actions">
             <StatusPill status={status} stale={stale} />
             <span className="updated">Updated {lastUpdatedLabel}</span>
@@ -472,7 +617,7 @@ function App() {
           <div className="mobile-drawer">
             <div className="drawer-panel">
               <div className="drawer-head">
-                <Brand stats={stats} status={status} compact />
+                <Brand stats={poolStatsState.stats || stats} status={status} compact />
                 <button className="icon-btn" onClick={() => setMobileNav(false)} title="Close navigation">
                   <X size={19} />
                 </button>
@@ -491,8 +636,9 @@ function App() {
               <MyMiners
                 bookmarks={bookmarkedMiners}
                 activeAddress={minerRoute}
-                onOpen={(address) => {
-                  openMiner(address);
+                activeMode={minerRouteMode}
+                onOpen={(address, mode) => {
+                  openMiner(address, mode);
                   setMobileNav(false);
                 }}
               />
@@ -501,22 +647,30 @@ function App() {
         )}
 
         <main className="content">
-          {error && <Notice tone="danger" title="API error" body={`${error}. Local dev uses a Vite proxy; deployed apps may need a rewrite if CORS is blocked.`} />}
+          {searchError && <Notice tone="danger" title="Search error" body={searchError} />}
+          {showOverviewApiError && <Notice tone="danger" title="API error" body={`${error}. Local dev uses a Vite proxy; deployed apps may need a rewrite if CORS is blocked.`} />}
+          {showMinerApiError && <Notice tone="danger" title={`${minerRouteMode === "solo" ? "Solo" : "Pool"} API error`} body={`${minerStatsState.error}. Could not load ${minerRouteMode === "solo" ? "solo" : "pool"} stats for this miner.`} />}
           {!stats && status !== "error" && <Skeleton />}
-          {stats && view === "overview" && <Overview stats={stats} rates={rates} />}
-          {stats && view === "miners" && <Miners stats={stats} rates={rates} miners={filteredMiners} />}
+          {poolStatsState.stats && view === "pool-overview" && <Overview title="Pool Overview" modeLabel="pool" stats={poolStatsState.stats} rates={poolStatsState.rates} />}
+          {soloStatsState.stats && view === "solo-overview" && <Overview title="Solo Overview" modeLabel="solo" stats={soloStatsState.stats} rates={soloStatsState.rates} />}
+          {view === "solo-overview" && !soloStatsState.stats && soloStatsState.status === "error" && <Notice tone="danger" title="Solo API error" body={`${soloStatsState.error}. Check VITE_SOLO_STATS_URL or /api/solo/stats proxy.`} />}
+          {stats && view === "miners" && <Miners miners={filteredMiners} />}
           {stats && view === "miner" && (
             <MinerDetail
               miner={routedMiner}
               address={minerRoute}
-              stats={stats}
-              rates={rates}
-              bookmarked={bookmarkedMiners.includes(displayMinerAddress(routedMiner || minerRoute || ""))}
+              stats={routedMinerMatch?.stats || (minerRouteMode === "solo" ? soloStatsState.stats : poolStatsState.stats) || stats}
+              rates={routedMinerMatch?.rates || (minerRouteMode === "solo" ? soloStatsState.rates : poolStatsState.rates)}
+              modeLabel={routedMinerMatch?.mode || minerRouteMode || "pool"}
+              bookmarked={bookmarkedMiners.some((item) => (
+                item.address === displayMinerAddress(routedMiner || minerRoute || "")
+                && item.mode === (routedMinerMatch?.mode || minerRouteMode || "pool")
+              ))}
               onToggleBookmark={toggleBookmark}
-              onBack={() => selectView("miners")}
+              onBack={() => selectView(minerRouteMode === "solo" ? "solo-overview" : "pool-overview")}
             />
           )}
-          {stats && view === "blocks" && <BlocksView stats={stats} />}
+          {stats && view === "blocks" && <BlocksView blocks={combinedBlocks(poolStatsState.stats, soloStatsState.stats)} />}
           {stats && view === "connect" && <Connect stats={stats} />}
         </main>
 
@@ -562,7 +716,7 @@ function NavButton({ item, active, onClick }) {
   );
 }
 
-function MyMiners({ bookmarks, activeAddress, onOpen }) {
+function MyMiners({ bookmarks, activeAddress, activeMode, onOpen }) {
   const activeBase = displayMinerAddress(activeAddress);
   return (
     <section className="my-miners">
@@ -572,15 +726,15 @@ function MyMiners({ bookmarks, activeAddress, onOpen }) {
       </div>
       {bookmarks.length ? (
         <div className="my-miners-list">
-          {bookmarks.map((address) => (
+          {bookmarks.map((bookmark) => (
             <button
-              className={`my-miner-button ${activeBase === displayMinerAddress(address) ? "active" : ""}`}
-              onClick={() => onOpen(address)}
-              key={address}
-              title={displayMinerAddress(address)}
+              className={`my-miner-button ${activeBase === displayMinerAddress(bookmark.address) && activeMode === bookmark.mode ? "active" : ""}`}
+              onClick={() => onOpen(bookmark.address, bookmark.mode)}
+              key={`${bookmark.mode}:${bookmark.address}`}
+              title={`${displayMinerAddress(bookmark.address)} (${bookmark.mode})`}
             >
               <Star size={13} fill="currentColor" />
-              <span>{shortHash(displayMinerAddress(address), 8, 6)}</span>
+              <span>{shortHash(displayMinerAddress(bookmark.address), 8, 6)} ({bookmark.mode})</span>
             </button>
           ))}
         </div>
@@ -601,12 +755,20 @@ function StatusPill({ status, stale }) {
   );
 }
 
-function Overview({ stats, rates }) {
+function Overview({ title = "Pool Overview", modeLabel = "pool", stats, rates }) {
   const effort = currentEffort(stats);
+  const poolHashrate = poolHashrateFromStats(stats, rates.pool);
   return (
     <>
+      <Panel title={title} icon={modeLabel === "solo" ? Pickaxe : LayoutDashboard}>
+        <dl className="detail-list">
+          <div><dt>Mode</dt><dd>{modeLabel}</dd></div>
+          <div><dt>Stratum</dt><dd>{modeLabel === "solo" ? SOLO_STRATUM_URL : STRATUM_URL}</dd></div>
+          <div><dt>Accepted blocks</dt><dd>{formatNumber(stats.total_blocks)}</dd></div>
+        </dl>
+      </Panel>
       <section className="metric-grid">
-        <MetricCard icon={Gauge} label="Pool Hashrate" value={formatLiveHashrate(rates.pool)} hint={`${formatNumber(stats.total_score)} shares staked`} tone="green" />
+        <MetricCard icon={Gauge} label={modeLabel === "solo" ? "Solo Hashrate" : "Pool Hashrate"} value={formatLiveHashrate(poolHashrate)} hint={`${formatNumber(stats.total_score)} shares staked`} tone="green" />
         <MetricCard icon={Activity} label="Network Hashrate" value={formatHashrate(stats.network_hashrate)} hint={`height ${formatNumber(stats.network_height)}`} />
         <MetricCard icon={Users} label="Active Miners" value={formatNumber(stats.active_miners)} hint={`${formatNumber(stats.workers?.length || 0)} workers visible`} tone="amber" />
         <MetricCard icon={Blocks} label="Total Pool Blocks" value={formatNumber(stats.total_blocks)} hint="all-time accepted pool blocks" tone="green" />
@@ -623,13 +785,13 @@ function Overview({ stats, rates }) {
       </Panel>
 
       <Panel title="Recent Blocks" icon={Blocks}>
-        <BlockList blocks={(stats.recent_blocks || []).slice(0, 5)} stats={stats} compact />
+        <BlockList blocks={(stats.recent_blocks || []).slice(0, 5).map((block) => tagBlock(block, modeLabel, stats))} stats={stats} compact />
       </Panel>
     </>
   );
 }
 
-function Miners({ stats, rates, miners }) {
+function Miners({ miners }) {
   return (
     <div className="stack">
       <Panel title="Miners" icon={Users}>
@@ -647,6 +809,8 @@ function Miners({ stats, rates, miners }) {
             </thead>
             <tbody>
               {miners.map((miner) => {
+                const stats = miner.sourceStats || {};
+                const rates = miner.sourceRates || { miners: new Map() };
                 const accepted = Number(miner.accepted || 0);
                 const rejected = Number(miner.rejected || 0);
                 const total = accepted + rejected;
@@ -658,6 +822,7 @@ function Miners({ stats, rates, miners }) {
                     <td>
                       <div className="miner-address-cell">
                         <span className="address-value">{shortHash(visibleAddress, 12, 8)}</span>
+                        <span className={`mode-badge ${miner.mode || "pool"}`}>({miner.mode || "pool"})</span>
                       </div>
                     </td>
                     <td>{formatLiveHashrate(rates.miners.get(normalizeAddress(miner.address)))}</td>
@@ -678,12 +843,12 @@ function Miners({ stats, rates, miners }) {
   );
 }
 
-function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmark, onBack }) {
+function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmarked, onToggleBookmark, onBack }) {
   const bookmarkAddress = displayMinerAddress(miner || address);
   const bookmarkAction = (
     <button
       className={`star-button ${bookmarked ? "active" : ""}`}
-      onClick={() => onToggleBookmark(bookmarkAddress)}
+      onClick={() => onToggleBookmark(bookmarkAddress, modeLabel)}
       title={bookmarked ? "Remove from My Miners" : "Add to My Miners"}
       disabled={!bookmarkAddress}
     >
@@ -693,11 +858,15 @@ function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmar
 
   if (!miner) {
     return (
-      <Panel title="Miner" icon={Users} action={<div className="panel-actions">{bookmarkAction}<button className="secondary-button" onClick={onBack}>Back to miners</button></div>}>
+      <Panel title={`Miner Details (${modeLabel})`} icon={Users} action={<div className="panel-actions">{bookmarkAction}<button className="secondary-button" onClick={onBack}>Back</button></div>}>
         <div className="miner-detail-head">
           <code className="long-code">{displayMinerAddress(address) || "No miner address provided"}</code>
         </div>
-        <p className="empty-text">This address has no active shares in the current pool window.</p>
+        <Notice
+          tone="danger"
+          title="Miner not found"
+          body={`No active ${modeLabel} miner was found for this address. It will appear here after it submits accepted shares to the ${modeLabel} endpoint.`}
+        />
       </Panel>
     );
   }
@@ -736,7 +905,7 @@ function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmar
 
   return (
     <div className="stack">
-      <Panel title="Miner Details" icon={Users} action={<div className="panel-actions">{bookmarkAction}<button className="secondary-button" onClick={onBack}>Back to miners</button></div>}>
+      <Panel title={`Miner Details (${modeLabel})`} icon={Users} action={<div className="panel-actions">{bookmarkAction}<button className="secondary-button" onClick={onBack}>Back</button></div>}>
         <code className="long-code">{displayMinerAddress(miner)}</code>
       </Panel>
       <section className="metric-grid">
@@ -777,7 +946,7 @@ function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmar
               <div className="payout-row" key={`${payout.height}:${payout.hash}`}>
                 <div className="payout-block">
                   <span>Block</span>
-                  <strong>#{formatNumber(payout.height)}</strong>
+                  <strong>#{formatNumber(payout.height)} <span className={`mode-badge ${modeLabel}`}>({modeLabel})</span></strong>
                 </div>
                 <span className="payout-age"><Clock3 size={14} /> {formatAge(payout.timestamp)} ago</span>
                 <div className="payout-amount">
@@ -795,23 +964,25 @@ function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmar
   );
 }
 
-function BlocksView({ stats }) {
+function BlocksView({ blocks }) {
   return (
     <Panel title="Recent Blocks & Payouts" icon={Blocks}>
-      <BlockList blocks={stats.recent_blocks || []} stats={stats} />
+      <BlockList blocks={blocks || []} />
     </Panel>
   );
 }
 
 function Connect() {
   const [platform, setPlatform] = useState("linux");
+  const [miningMode, setMiningMode] = useState("pool");
   const [address, setAddress] = useState("");
   const [worker, setWorker] = useState("rig-1");
   const payoutAddress = address.trim() || "<YOUR_PAYOUT_ADDRESS>";
   const workerName = worker.trim() || "rig-1";
   const download = MINER_DOWNLOADS.find((item) => item.id === platform);
+  const mode = MINING_MODES.find((item) => item.id === miningMode) || MINING_MODES[0];
   const linuxCommand = `./midstate-native-cuda-miner \\
-  -o ${STRATUM_URL} \\
+  -o ${mode.endpoint} \\
   -a ${payoutAddress} \\
   -w ${workerName} \\
   --blocks 0 \\
@@ -822,7 +993,7 @@ function Connect() {
   --max-outstanding-shares 32 \\
   --response-timeout-secs 120`;
   const windowsCommand = `.\\midstate-native-cuda-miner.exe \`
-  -o ${STRATUM_URL} \`
+  -o ${mode.endpoint} \`
   -a ${payoutAddress} \`
   -w ${workerName} \`
   --blocks 0 \`
@@ -837,6 +1008,19 @@ function Connect() {
   return (
     <div className="stack">
       <Panel title="Connect Miner" icon={Terminal} action={<CopyButton value={command} />}>
+        <div className="platform-picker" role="tablist" aria-label="Mining mode">
+          {MINING_MODES.map((item) => (
+            <button
+              className={`platform-button ${miningMode === item.id ? "active" : ""}`}
+              onClick={() => setMiningMode(item.id)}
+              key={item.id}
+              role="tab"
+              aria-selected={miningMode === item.id}
+            >
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
         <div className="platform-picker" role="tablist" aria-label="Operating system">
           {MINER_DOWNLOADS.map((download) => (
             <button
@@ -857,7 +1041,7 @@ function Connect() {
         <div className="connection-fields">
           <label>
             <span>Stratum endpoint</span>
-            <div className="readonly-field">{STRATUM_URL}</div>
+            <div className="readonly-field">{mode.endpoint}</div>
           </label>
           <label>
             <span>Payout address</span>
@@ -871,8 +1055,8 @@ function Connect() {
         <div className="reward-method">
           <ShieldCheck size={17} />
           <div>
-            <strong>Score-Based PPLNS</strong>
-            <span>Each accepted block pays miners by their active share weight for that block.</span>
+            <strong>{mode.title}</strong>
+            <span>{mode.description}</span>
           </div>
         </div>
         <pre className="command-block">{command}</pre>
@@ -922,10 +1106,11 @@ function Panel({ title, icon: Icon, action, children }) {
 
 function BlockList({ blocks, stats, compact = false }) {
   if (!blocks.length) return <p className="empty-text">No blocks found yet. Keep hashing.</p>;
-  const effort = currentEffort(stats || {});
   return (
     <div className={compact ? "block-list compact" : "block-list"}>
       {blocks.map((block) => {
+        const blockStats = block.sourceStats || stats || {};
+        const effort = currentEffort(blockStats);
         const paid = (block.payouts || []).reduce((sum, payout) => sum + Number(payout.value || 0), 0);
         const payoutAddressCount = new Set(
           (block.payouts || [])
@@ -933,20 +1118,22 @@ function BlockList({ blocks, stats, compact = false }) {
             .filter(Boolean),
         ).size;
         const minerCount = Math.max(0, payoutAddressCount - 1);
-        const blockScore = Number(block.total_score || block.score || 0);
-        const effortPercent = effort.expectedShares > 0 ? (blockScore / effort.expectedShares) * 100 : 0;
+        const expectedShares = expectedSharesForTarget(block.net_target || blockStats.network_target, blockStats.share_target) || effort.expectedShares;
+        const rawBlockScore = Number(block.total_score || block.score || 0);
+        const hasBlockScore = rawBlockScore > 0;
+        const effortPercent = hasBlockScore && expectedShares > 0 ? (rawBlockScore / expectedShares) * 100 : null;
         const minerLabel = minerCount === 1 ? "miner" : "miners";
         return (
           <article className="block-row" key={`${block.height}:${block.hash}`}>
             <div className="block-main">
-              <span className="height">#{formatNumber(block.height)}</span>
+              <span className="height">#{formatNumber(block.height)} <span className={`mode-badge ${block.mode || "pool"}`}>({block.mode || "pool"})</span></span>
               <span className="block-hash">{shortHash(block.hash, 12, 10)}</span>
             </div>
             <div className="block-meta">
               <span><Clock3 size={14} /> {formatAge(block.timestamp || block.block_ts)}</span>
               <span>{formatMds(paid)} paid</span>
               <span>{formatNumber(minerCount)} {minerLabel}</span>
-              <span>{formatNumber(effortPercent, effortPercent < 10 ? 2 : 1)}% effort</span>
+              <span>{effortPercent === null ? "n/a effort" : `${formatNumber(effortPercent, effortPercent < 10 ? 2 : 1)}% effort`}</span>
             </div>
           </article>
         );

@@ -173,6 +173,32 @@ a {
   color: var(--green);
 }
 
+.mode-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--surface-2);
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: lowercase;
+}
+
+.mode-badge.solo {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber), var(--border) 62%);
+  background: color-mix(in srgb, var(--amber), var(--surface-2) 88%);
+}
+
+.mode-badge.pool {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green), var(--border) 62%);
+  background: color-mix(in srgb, var(--green), var(--surface-2) 88%);
+}
+
 .my-miners-empty {
   margin: 0;
   padding: 8px 4px;
@@ -275,10 +301,17 @@ a {
   background: transparent;
 }
 
+.topbar-spacer {
+  flex: 1;
+  min-width: 0;
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-left: auto;
+  flex: 0 0 auto;
 }
 
 .updated {
@@ -531,6 +564,7 @@ a {
 .miner-address-cell {
   display: flex;
   align-items: center;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -702,6 +736,9 @@ td {
 }
 
 .height {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   color: var(--green);
   font-weight: 800;
 }
