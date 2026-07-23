@@ -193,6 +193,19 @@ function minerDetails(stats, address, rates) {
     recent_payouts,
     blocks_won: recent_payouts.length,
     total_earned: recent_payouts.reduce((sum, payout) => sum + Number(payout.value || 0), 0),
+    active_miners: stats.active_miners,
+    block_reward: stats.block_reward,
+    block_time_secs: stats.block_time_secs,
+    network_hashrate: stats.network_hashrate,
+    network_height: stats.network_height,
+    network_target: stats.network_target,
+    pool_address: stats.pool_address,
+    pool_fee_percent: stats.pool_fee_percent,
+    pool_hashrate: Number(stats.pool_hashrate || 0) || rates.pool,
+    recent_blocks_count: (stats.recent_blocks || []).length,
+    share_target: stats.share_target,
+    total_blocks: stats.total_blocks,
+    total_score: stats.total_score,
   };
 }
 

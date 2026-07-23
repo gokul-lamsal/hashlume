@@ -223,6 +223,16 @@ function displayMinerAddress(minerOrAddress = "") {
   return baseAddress(minerOrAddress.display_address || minerOrAddress.base_address || minerOrAddress.address || "");
 }
 
+function statsFromPayload(data) {
+  if (!data?.address) return data;
+  return {
+    ...data,
+    miners: [data],
+    workers: data.workers || [],
+    recent_blocks: data.recent_blocks || [],
+  };
+}
+
 function useTheme() {
   const [theme, setTheme] = useState(() => localStorage.getItem("midstate-theme") || "dark");
   useEffect(() => {
@@ -275,7 +285,7 @@ function usePoolStats(url) {
         setStatus((s) => (s === "ready" ? "refreshing" : "loading"));
         const response = await fetch(url, { cache: "no-store" });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
+        const data = statsFromPayload(await response.json());
         if (cancelled) return;
 
         setStats(data);
@@ -314,7 +324,8 @@ function App() {
   const [query, setQuery] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
   const [bookmarkedMiners, toggleBookmark] = useBookmarkedMiners();
-  const { stats, status, error, lastUpdated, refresh } = usePoolStats(DEFAULT_STATS_URL);
+  const statsUrl = view === "miner" && minerRoute ? `/api/miner/${minerRoute}` : DEFAULT_STATS_URL;
+  const { stats, status, error, lastUpdated, refresh } = usePoolStats(statsUrl);
 
   const filteredMiners = useMemo(() => {
     const miners = stats?.miners || [];
@@ -647,19 +658,7 @@ function MinerDetail({ miner, address, stats, bookmarked, onToggleBookmark, onBa
   const liveHashrate = Number(miner.hashrate || 0);
   const feeMultiplier = Math.max(0, 1 - Number(stats.pool_fee_percent || 0) / 100);
   const recentBlocks = stats.recent_blocks || [];
-  const payoutSummary = recentBlocks.reduce(
-    (summary, block) => {
-      const payout = (block.payouts || [])
-        .filter((item) => item.address?.toLowerCase() === miner.address.toLowerCase())
-        .reduce((sum, item) => sum + Number(item.value || 0), 0);
-      return {
-        blocksWon: summary.blocksWon + (payout > 0 ? 1 : 0),
-        totalEarned: summary.totalEarned + payout,
-      };
-    },
-    { blocksWon: 0, totalEarned: 0 },
-  );
-  const recentPayouts = recentBlocks
+  const recentPayouts = (miner.recent_payouts || recentBlocks
     .map((block) => ({
       height: block.height,
       timestamp: block.timestamp || block.block_ts,
@@ -668,8 +667,13 @@ function MinerDetail({ miner, address, stats, bookmarked, onToggleBookmark, onBa
         .filter((item) => item.address?.toLowerCase() === miner.address.toLowerCase())
         .reduce((sum, item) => sum + Number(item.value || 0), 0),
     }))
-    .filter((payout) => payout.value > 0)
+    .filter((payout) => payout.value > 0))
     .slice(0, 10);
+  const payoutSummary = {
+    blocksWon: Number(miner.blocks_won ?? recentPayouts.length),
+    totalEarned: Number(miner.total_earned ?? recentPayouts.reduce((sum, payout) => sum + Number(payout.value || 0), 0)),
+  };
+  const recentBlocksCount = Number(miner.recent_blocks_count ?? recentBlocks.length);
   const estimatedDaily = Number(stats.network_hashrate) > 0 && liveHashrate > 0
     ? (liveHashrate / Number(stats.network_hashrate))
       * Number(stats.block_reward || 0)
@@ -686,8 +690,8 @@ function MinerDetail({ miner, address, stats, bookmarked, onToggleBookmark, onBa
       <section className="metric-grid">
         <MetricCard icon={Gauge} label="Live Hashrate" value={formatLiveHashrate(miner.hashrate)} hint="from pool API" tone="green" />
         <MetricCard icon={CheckCircle2} label="Active Shares" value={formatNumber(miner.score)} hint={`${formatNumber(weight, 2)}% of current block`} />
-        <MetricCard icon={Blocks} label="Blocks Won" value={formatNumber(payoutSummary.blocksWon)} hint={`of last ${formatNumber(recentBlocks.length)} blocks`} />
-        <MetricCard icon={Wallet} label="Total Earned" value={formatGmds(payoutSummary.totalEarned)} hint={`across last ${formatNumber(recentBlocks.length)} blocks`} />
+        <MetricCard icon={Blocks} label="Blocks Won" value={formatNumber(payoutSummary.blocksWon)} hint={`of last ${formatNumber(recentBlocksCount)} blocks`} />
+        <MetricCard icon={Wallet} label="Total Earned" value={formatGmds(payoutSummary.totalEarned)} hint={`across last ${formatNumber(recentBlocksCount)} blocks`} />
         <MetricCard icon={Gauge} label="Est. Coins / Day" value={liveHashrate > 0 ? formatMds(estimatedDaily) : <InlineSkeleton label="Sampling" />} hint="at current hashrate" tone="green" />
         <MetricCard icon={ShieldCheck} label="Share Efficiency" value={`${formatNumber(efficiency, 1)}%`} hint={`${formatNumber(accepted)} accepted / ${formatNumber(rejected)} rejected`} tone="amber" />
       </section>
