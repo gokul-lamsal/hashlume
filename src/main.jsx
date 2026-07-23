@@ -776,22 +776,19 @@ function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmar
                 <th>Worker</th>
                 <th>Live Hashrate</th>
                 <th>Active Shares</th>
-                <th>Miner Weight</th>
               </tr>
             </thead>
             <tbody>
               {workers.map((worker) => {
-                const workerWeight = Number(miner.score) ? (Number(worker.score || 0) / Number(miner.score)) * 100 : 0;
                 return (
                   <tr key={`${worker.address}:${worker.worker}`}>
                     <td>{worker.worker || "unnamed"}</td>
                     <td>{formatLiveHashrate(rates.workers.get(`${worker.address}:${worker.worker}`))}</td>
                     <td>{formatNumber(worker.score)}</td>
-                    <td>{formatNumber(workerWeight, 2)}%</td>
                   </tr>
                 );
               })}
-              {!workers.length && <EmptyRow cols={4} text="No active workers for this miner." />}
+              {!workers.length && <EmptyRow cols={3} text="No active workers for this miner." />}
             </tbody>
           </table>
         </div>
