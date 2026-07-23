@@ -89,11 +89,11 @@ function publicMiner(miner, stats) {
   };
 }
 
-function publicWorker(worker, stats) {
+function publicWorker(worker) {
   const base = baseAddress(worker.address);
   return {
     ...worker,
-    hashrate: Number(worker.hashrate || 0) || scoreHashrate(stats, worker.score),
+    hashrate: Number(worker.hashrate || 0),
     canonical_address: worker.address,
     base_address: base,
     display_address: base,
@@ -107,7 +107,7 @@ function publicStats(stats) {
     ...stats,
     pool_hashrate: poolHashrate,
     miners: (stats.miners || []).map((miner) => publicMiner(miner, stats)),
-    workers: (stats.workers || []).map((worker) => publicWorker(worker, stats)),
+    workers: (stats.workers || []).map(publicWorker),
   };
 }
 
@@ -148,7 +148,7 @@ function minerDetails(stats, address) {
 
   return {
     ...publicMiner(miner, stats),
-    workers: workers.map((worker) => publicWorker(worker, stats)),
+    workers: workers.map(publicWorker),
     recent_payouts,
     blocks_won: recent_payouts.length,
     total_earned: recent_payouts.reduce((sum, payout) => sum + Number(payout.value || 0), 0),
