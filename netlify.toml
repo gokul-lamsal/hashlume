@@ -1,5 +1,5 @@
 [build]
-  command = "npm run build:netlify"
+  command = "rm -rf dist && npm run build; test -f dist/index.html"
   publish = "dist"
 
 [build.environment]
