@@ -679,15 +679,7 @@ function Miners({ stats, rates, miners, onOpen }) {
                   >
                     <td>
                       <div className="miner-address-cell">
-                        <button
-                          className="address-link"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onOpen(visibleAddress);
-                          }}
-                        >
-                          {shortHash(visibleAddress, 12, 8)}
-                        </button>
+                        <span className="address-value">{shortHash(visibleAddress, 12, 8)}</span>
                       </div>
                     </td>
                     <td>{formatLiveHashrate(rates.miners.get(miner.address))}</td>

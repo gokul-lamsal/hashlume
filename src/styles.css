@@ -534,20 +534,6 @@ a {
   min-width: 0;
 }
 
-.address-link {
-  border: 0;
-  padding: 0;
-  color: var(--cyan);
-  background: transparent;
-  font: inherit;
-  font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
-  cursor: pointer;
-}
-
-.address-link:hover {
-  color: var(--green);
-}
-
 .table-wrap {
   overflow-x: auto;
 }
