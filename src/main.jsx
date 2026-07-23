@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -30,7 +30,6 @@ const DEFAULT_STATS_URL = import.meta.env.VITE_POOL_STATS_URL || "/api/stats";
 const STRATUM_URL = import.meta.env.VITE_STRATUM_URL || "stratum+tcp://midstate.hashlume.xyz:3333";
 const POOL_ADDRESS = import.meta.env.VITE_POOL_ADDRESS || "48ce3e47b564f7d572f4a2305e466e454c77ea16276e4405eb06acc0487dcff0";
 const BOOKMARKED_MINERS_KEY = "hashlume-bookmarked-miners";
-const RATE_CACHE_KEY = "hashlume-live-rates";
 const MINER_DOWNLOADS = [
   {
     id: "linux",
@@ -224,31 +223,6 @@ function displayMinerAddress(minerOrAddress = "") {
   return baseAddress(minerOrAddress.display_address || minerOrAddress.base_address || minerOrAddress.address || "");
 }
 
-function loadRateCache() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(RATE_CACHE_KEY) || "{}");
-    return {
-      pool: Number(parsed.pool || 0),
-      miners: new Map(Object.entries(parsed.miners || {})),
-      workers: new Map(Object.entries(parsed.workers || {})),
-    };
-  } catch {
-    return { pool: 0, miners: new Map(), workers: new Map() };
-  }
-}
-
-function saveRateCache(rates) {
-  try {
-    localStorage.setItem(RATE_CACHE_KEY, JSON.stringify({
-      pool: rates.pool || 0,
-      miners: Object.fromEntries(rates.miners || []),
-      workers: Object.fromEntries(rates.workers || []),
-    }));
-  } catch {
-    // Ignore storage failures; live polling still works.
-  }
-}
-
 function useTheme() {
   const [theme, setTheme] = useState(() => localStorage.getItem("midstate-theme") || "dark");
   useEffect(() => {
@@ -291,10 +265,6 @@ function usePoolStats(url) {
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState(null);
   const [refreshTick, setRefreshTick] = useState(0);
-  const previous = useRef(null);
-  const successfulPolls = useRef(0);
-  const history = useRef({ pool: [], miners: new Map(), workers: new Map() });
-  const [rates, setRates] = useState(() => loadRateCache());
 
   useEffect(() => {
     let cancelled = false;
@@ -308,23 +278,16 @@ function usePoolStats(url) {
         const data = await response.json();
         if (cancelled) return;
 
-        const now = Date.now();
-        const nextRates = computeRates(data, previous.current, now, history.current);
-        previous.current = { data, at: now, rates: nextRates };
-        setRates(nextRates);
-        saveRateCache(nextRates);
         setStats(data);
-        setLastUpdated(now);
+        setLastUpdated(Date.now());
         setStatus("ready");
         setError("");
-        successfulPolls.current += 1;
       } catch (err) {
         if (cancelled) return;
         setStatus("error");
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        const nextDelay = successfulPolls.current === 1 ? 2000 : 30000;
-        timer = setTimeout(load, nextDelay);
+        timer = setTimeout(load, 30000);
       }
     }
 
@@ -337,48 +300,11 @@ function usePoolStats(url) {
 
   return {
     stats,
-    rates,
     status,
     error,
     lastUpdated,
     refresh: () => setRefreshTick((value) => value + 1),
   };
-}
-
-function computeRates(data, previous, now, history) {
-  const hashesPerShare = Number(data.hashes_per_share || data.hashesPerShare || 1);
-  const poolScore = Number(data.total_score || 0);
-  const poolRate = updateSeries(history.pool, now, poolScore, hashesPerShare);
-  const minerRates = new Map();
-  const workerRates = new Map();
-
-  for (const miner of data.miners || []) {
-    const key = miner.address;
-    if (!history.miners.has(key)) history.miners.set(key, []);
-    const rate = updateSeries(history.miners.get(key), now, Number(miner.score || 0), hashesPerShare);
-    minerRates.set(key, rate || previous?.rates?.miners.get(key) || 0);
-  }
-
-  for (const worker of data.workers || []) {
-    const key = `${worker.address}:${worker.worker}`;
-    if (!history.workers.has(key)) history.workers.set(key, []);
-    const rate = updateSeries(history.workers.get(key), now, Number(worker.score || 0), hashesPerShare);
-    workerRates.set(key, rate || previous?.rates?.workers.get(key) || 0);
-  }
-
-  if (!previous) return { pool: 0, miners: minerRates, workers: workerRates };
-  return { pool: poolRate || previous.rates.pool || 0, miners: minerRates, workers: workerRates };
-}
-
-function updateSeries(series, now, score, hashesPerShare) {
-  series.push({ at: now, score });
-  while (series.length > 1 && now - series[0].at > 120000) series.shift();
-  const first = series[0];
-  const last = series[series.length - 1];
-  const elapsed = (last.at - first.at) / 1000;
-  const delta = last.score - first.score;
-  if (elapsed <= 0 || delta <= 0) return 0;
-  return (delta * hashesPerShare) / elapsed;
 }
 
 function App() {
@@ -388,7 +314,7 @@ function App() {
   const [query, setQuery] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
   const [bookmarkedMiners, toggleBookmark] = useBookmarkedMiners();
-  const { stats, rates, status, error, lastUpdated, refresh } = usePoolStats(DEFAULT_STATS_URL);
+  const { stats, status, error, lastUpdated, refresh } = usePoolStats(DEFAULT_STATS_URL);
 
   const filteredMiners = useMemo(() => {
     const miners = stats?.miners || [];
@@ -515,14 +441,13 @@ function App() {
         <main className="content">
           {error && <Notice tone="danger" title="API error" body={`${error}. Local dev uses a Vite proxy; deployed apps may need a rewrite if CORS is blocked.`} />}
           {!stats && status !== "error" && <Skeleton />}
-          {stats && view === "overview" && <Overview stats={stats} rates={rates} />}
-          {stats && view === "miners" && <Miners stats={stats} rates={rates} miners={filteredMiners} />}
+          {stats && view === "overview" && <Overview stats={stats} />}
+          {stats && view === "miners" && <Miners stats={stats} miners={filteredMiners} />}
           {stats && view === "miner" && (
             <MinerDetail
               miner={routedMiner}
               address={minerRoute}
               stats={stats}
-              rates={rates}
               bookmarked={bookmarkedMiners.includes(displayMinerAddress(routedMiner || minerRoute || ""))}
               onToggleBookmark={toggleBookmark}
               onBack={() => selectView("miners")}
@@ -613,7 +538,7 @@ function StatusPill({ status, stale }) {
   );
 }
 
-function Overview({ stats, rates }) {
+function Overview({ stats }) {
   const luckWindow = stats.recent_blocks?.slice(0, 100) || [];
   const totalPaid = luckWindow.reduce((sum, block) => sum + (block.payouts || []).reduce((inner, payout) => inner + Number(payout.value || 0), 0), 0);
   const effort = currentEffort(stats);
@@ -643,7 +568,7 @@ function Overview({ stats, rates }) {
   );
 }
 
-function Miners({ stats, rates, miners }) {
+function Miners({ stats, miners }) {
   return (
     <div className="stack">
       <Panel title="Miners" icon={Users}>
@@ -674,7 +599,7 @@ function Miners({ stats, rates, miners }) {
                         <span className="address-value">{shortHash(visibleAddress, 12, 8)}</span>
                       </div>
                     </td>
-                    <td>{formatLiveHashrate(rates.miners.get(miner.address))}</td>
+                    <td>{formatLiveHashrate(miner.hashrate)}</td>
                     <td>{formatNumber(accepted)}</td>
                     <td>{formatNumber(rejected)}</td>
                     <td>{formatNumber(weight, 2)}%</td>
@@ -692,7 +617,7 @@ function Miners({ stats, rates, miners }) {
   );
 }
 
-function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmark, onBack }) {
+function MinerDetail({ miner, address, stats, bookmarked, onToggleBookmark, onBack }) {
   const bookmarkAddress = displayMinerAddress(miner || address);
   const bookmarkAction = (
     <button
@@ -721,7 +646,7 @@ function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmar
   const total = accepted + rejected;
   const efficiency = total ? (accepted / total) * 100 : 100;
   const weight = Number(stats.total_score) ? (Number(miner.score || 0) / Number(stats.total_score)) * 100 : 0;
-  const liveHashrate = Number(rates.miners.get(miner.address) || 0);
+  const liveHashrate = Number(miner.hashrate || 0);
   const feeMultiplier = Math.max(0, 1 - Number(stats.pool_fee_percent || 0) / 100);
   const recentBlocks = stats.recent_blocks || [];
   const payoutSummary = recentBlocks.reduce(
@@ -761,7 +686,7 @@ function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmar
         <code className="long-code">{displayMinerAddress(miner)}</code>
       </Panel>
       <section className="metric-grid">
-        <MetricCard icon={Gauge} label="Live Hashrate" value={formatLiveHashrate(rates.miners.get(miner.address))} hint="rolling share estimate" tone="green" />
+        <MetricCard icon={Gauge} label="Live Hashrate" value={formatLiveHashrate(miner.hashrate)} hint="from pool API" tone="green" />
         <MetricCard icon={CheckCircle2} label="Active Shares" value={formatNumber(miner.score)} hint={`${formatNumber(weight, 2)}% of current block`} />
         <MetricCard icon={Blocks} label="Blocks Won" value={formatNumber(payoutSummary.blocksWon)} hint={`of last ${formatNumber(recentBlocks.length)} blocks`} />
         <MetricCard icon={Wallet} label="Total Earned" value={formatGmds(payoutSummary.totalEarned)} hint={`across last ${formatNumber(recentBlocks.length)} blocks`} />
@@ -783,7 +708,7 @@ function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmar
                 return (
                   <tr key={`${worker.address}:${worker.worker}`}>
                     <td>{worker.worker || "unnamed"}</td>
-                    <td>{formatLiveHashrate(rates.workers.get(`${worker.address}:${worker.worker}`))}</td>
+                    <td>{formatLiveHashrate(worker.hashrate)}</td>
                     <td>{formatNumber(worker.score)}</td>
                   </tr>
                 );

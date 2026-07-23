@@ -77,10 +77,11 @@ function scoreHashrate(stats, score) {
   return (shares * hashesPerShare) / elapsed;
 }
 
-function publicMiner(miner) {
+function publicMiner(miner, stats) {
   const base = baseAddress(miner.address);
   return {
     ...miner,
+    hashrate: Number(miner.hashrate || 0) || scoreHashrate(stats, miner.score),
     canonical_address: miner.address,
     base_address: base,
     display_address: base,
@@ -88,10 +89,11 @@ function publicMiner(miner) {
   };
 }
 
-function publicWorker(worker) {
+function publicWorker(worker, stats) {
   const base = baseAddress(worker.address);
   return {
     ...worker,
+    hashrate: Number(worker.hashrate || 0) || scoreHashrate(stats, worker.score),
     canonical_address: worker.address,
     base_address: base,
     display_address: base,
@@ -104,8 +106,8 @@ function publicStats(stats) {
   return {
     ...stats,
     pool_hashrate: poolHashrate,
-    miners: (stats.miners || []).map(publicMiner),
-    workers: (stats.workers || []).map(publicWorker),
+    miners: (stats.miners || []).map((miner) => publicMiner(miner, stats)),
+    workers: (stats.workers || []).map((worker) => publicWorker(worker, stats)),
   };
 }
 
@@ -145,8 +147,8 @@ function minerDetails(stats, address) {
     .slice(0, 10);
 
   return {
-    ...publicMiner(miner),
-    workers: workers.map(publicWorker),
+    ...publicMiner(miner, stats),
+    workers: workers.map((worker) => publicWorker(worker, stats)),
     recent_payouts,
     blocks_won: recent_payouts.length,
     total_earned: recent_payouts.reduce((sum, payout) => sum + Number(payout.value || 0), 0),
@@ -189,7 +191,7 @@ export default async function handler(req, res) {
 
     if (resource === "miners") {
       return json(res, 200, {
-        miners: (stats.miners || []).map(publicMiner),
+        miners: (stats.miners || []).map((miner) => publicMiner(miner, stats)),
         active_miners: stats.active_miners,
         total_score: stats.total_score,
       });
