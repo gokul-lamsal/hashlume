@@ -539,8 +539,6 @@ function StatusPill({ status, stale }) {
 }
 
 function Overview({ stats }) {
-  const luckWindow = stats.recent_blocks?.slice(0, 100) || [];
-  const totalPaid = luckWindow.reduce((sum, block) => sum + (block.payouts || []).reduce((inner, payout) => inner + Number(payout.value || 0), 0), 0);
   const effort = currentEffort(stats);
   return (
     <>
@@ -562,7 +560,7 @@ function Overview({ stats }) {
       </Panel>
 
       <Panel title="Recent Blocks" icon={Blocks}>
-        <BlockList blocks={(stats.recent_blocks || []).slice(0, 5)} stats={stats} totalPaid={totalPaid} compact />
+        <BlockList blocks={(stats.recent_blocks || []).slice(0, 5)} stats={stats} compact />
       </Panel>
     </>
   );
@@ -868,12 +866,11 @@ function Panel({ title, icon: Icon, action, children }) {
   );
 }
 
-function BlockList({ blocks, stats, totalPaid, compact = false }) {
+function BlockList({ blocks, stats, compact = false }) {
   if (!blocks.length) return <p className="empty-text">No blocks found yet. Keep hashing.</p>;
   const effort = currentEffort(stats || {});
   return (
     <div className={compact ? "block-list compact" : "block-list"}>
-      {typeof totalPaid === "number" && <div className="block-summary">Recent payout total: {formatMds(totalPaid)}</div>}
       {blocks.map((block) => {
         const paid = (block.payouts || []).reduce((sum, payout) => sum + Number(payout.value || 0), 0);
         const payoutAddressCount = new Set(
