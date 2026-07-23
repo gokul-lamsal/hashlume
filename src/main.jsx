@@ -620,7 +620,7 @@ function Overview({ stats, rates }) {
   return (
     <>
       <section className="metric-grid">
-        <MetricCard icon={Gauge} label="Pool Hashrate" value={formatLiveHashrate(rates.pool || stats.pool_hashrate)} hint={`${formatNumber(stats.total_score)} shares staked`} tone="green" />
+        <MetricCard icon={Gauge} label="Pool Hashrate" value={formatLiveHashrate(stats.pool_hashrate)} hint={`${formatNumber(stats.total_score)} shares staked`} tone="green" />
         <MetricCard icon={Activity} label="Network Hashrate" value={formatHashrate(stats.network_hashrate)} hint={`height ${formatNumber(stats.network_height)}`} />
         <MetricCard icon={Users} label="Active Miners" value={formatNumber(stats.active_miners)} hint={`${formatNumber(stats.workers?.length || 0)} workers visible`} tone="amber" />
         <MetricCard icon={Blocks} label="Total Pool Blocks" value={formatNumber(stats.total_blocks)} hint="all-time accepted pool blocks" tone="green" />

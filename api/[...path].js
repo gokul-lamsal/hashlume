@@ -61,6 +61,22 @@ function shortAddress(address = "", head = 12, tail = 8) {
   return base.length > head + tail + 3 ? `${base.slice(0, head)}...${base.slice(-tail)}` : base;
 }
 
+function secondsSinceLatestBlock(stats) {
+  const latest = (stats.recent_blocks || [])[0];
+  const raw = Number(latest?.timestamp || latest?.block_ts || 0);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  const ms = raw > 10_000_000_000 ? raw : raw * 1000;
+  return Math.max(2, (Date.now() - ms) / 1000);
+}
+
+function scoreHashrate(stats, score) {
+  const elapsed = secondsSinceLatestBlock(stats);
+  const hashesPerShare = Number(stats.hashes_per_share || stats.hashesPerShare || 0);
+  const shares = Number(score || 0);
+  if (elapsed <= 0 || hashesPerShare <= 0 || shares <= 0) return 0;
+  return (shares * hashesPerShare) / elapsed;
+}
+
 function publicMiner(miner) {
   const base = baseAddress(miner.address);
   return {
@@ -84,8 +100,10 @@ function publicWorker(worker) {
 }
 
 function publicStats(stats) {
+  const poolHashrate = Number(stats.pool_hashrate || 0) || scoreHashrate(stats, stats.total_score);
   return {
     ...stats,
+    pool_hashrate: poolHashrate,
     miners: (stats.miners || []).map(publicMiner),
     workers: (stats.workers || []).map(publicWorker),
   };
@@ -156,7 +174,7 @@ export default async function handler(req, res) {
       return json(res, 200, {
         network_height: stats.network_height,
         network_hashrate: stats.network_hashrate,
-        pool_hashrate: stats.pool_hashrate,
+        pool_hashrate: Number(stats.pool_hashrate || 0) || scoreHashrate(stats, stats.total_score),
         active_miners: stats.active_miners,
         total_blocks: stats.total_blocks,
         total_score: stats.total_score,
