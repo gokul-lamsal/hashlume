@@ -68,17 +68,19 @@ function summarizeBlock(block, stats) {
 
 function minerDetails(stats, address) {
   const normalized = String(address || "").toLowerCase();
-  const miner = (stats.miners || []).find((item) => String(item.address || "").toLowerCase() === normalized);
+  const miner = (stats.miners || []).find((item) => String(item.address || "").toLowerCase() === normalized)
+    || (stats.miners || []).find((item) => String(item.address || "").toLowerCase().startsWith(normalized));
   if (!miner) return null;
+  const canonical = String(miner.address || "").toLowerCase();
 
-  const workers = (stats.workers || []).filter((worker) => String(worker.address || "").toLowerCase() === normalized);
+  const workers = (stats.workers || []).filter((worker) => String(worker.address || "").toLowerCase() === canonical);
   const recent_payouts = (stats.recent_blocks || [])
     .map((block) => ({
       height: block.height,
       hash: block.hash,
       timestamp: block.timestamp,
       value: (block.payouts || [])
-        .filter((payout) => String(payout.address || "").toLowerCase() === normalized)
+        .filter((payout) => String(payout.address || "").toLowerCase() === canonical)
         .reduce((sum, payout) => sum + Number(payout.value || 0), 0),
     }))
     .filter((payout) => payout.value > 0)

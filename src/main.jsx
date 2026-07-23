@@ -194,6 +194,25 @@ function minerAddressFromPath(pathname) {
   return match ? match[1].toLowerCase() : "";
 }
 
+function normalizeAddress(value = "") {
+  return value.trim().toLowerCase();
+}
+
+function addressMatches(candidate = "", query = "") {
+  const normalizedCandidate = normalizeAddress(candidate);
+  const normalizedQuery = normalizeAddress(query);
+  if (!normalizedQuery) return false;
+  return normalizedCandidate === normalizedQuery || normalizedCandidate.startsWith(normalizedQuery);
+}
+
+function findMinerByAddress(miners = [], address = "") {
+  const normalized = normalizeAddress(address);
+  if (!/^[a-f0-9]{64,72}$/.test(normalized)) return null;
+  return miners.find((miner) => normalizeAddress(miner.address) === normalized)
+    || miners.find((miner) => addressMatches(miner.address, normalized))
+    || null;
+}
+
 function useTheme() {
   const [theme, setTheme] = useState(() => localStorage.getItem("midstate-theme") || "dark");
   useEffect(() => {
@@ -338,12 +357,12 @@ function App() {
     const miners = stats?.miners || [];
     const q = query.trim().toLowerCase();
     if (!q) return miners;
-    return miners.filter((miner) => miner.address.toLowerCase().includes(q));
+    return miners.filter((miner) => addressMatches(miner.address, q) || miner.address.toLowerCase().includes(q));
   }, [stats, query]);
 
   const lastUpdatedLabel = lastUpdated ? new Date(lastUpdated).toLocaleTimeString() : "waiting";
   const stale = lastUpdated ? Date.now() - lastUpdated > 90000 : false;
-  const routedMiner = stats?.miners?.find((miner) => miner.address.toLowerCase() === minerRoute) || null;
+  const routedMiner = findMinerByAddress(stats?.miners || [], minerRoute);
 
   useEffect(() => {
     function syncRoute() {
@@ -367,8 +386,9 @@ function App() {
       selectView("miners");
       return;
     }
-    window.history.pushState({}, "", `/miner/${normalized}`);
-    setMinerRoute(normalized);
+    const canonical = findMinerByAddress(stats?.miners || [], normalized)?.address?.toLowerCase() || normalized;
+    window.history.pushState({}, "", `/miner/${canonical}`);
+    setMinerRoute(canonical);
     setView("miner");
     setQuery("");
   }
