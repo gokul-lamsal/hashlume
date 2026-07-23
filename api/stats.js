@@ -13,6 +13,24 @@ let previousRates = {
   workers: new Map(),
 };
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchStats() {
+  const upstream = process.env.POOL_STATS_URL || DEFAULT_POOL_STATS_URL;
+  const response = await fetch(upstream, {
+    headers: { accept: "application/json" },
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw new Error(`Pool API returned HTTP ${response.status}`);
+  }
+
+  return response.json();
+}
+
 function baseAddress(address = "") {
   const normalized = String(address || "").toLowerCase();
   return normalized.length > 64 ? normalized.slice(0, 64) : normalized;
@@ -107,30 +125,30 @@ function publicStats(stats) {
   };
 }
 
+async function getPublicStats() {
+  const now = Date.now();
+  if (cache.data && now - cache.at < CACHE_MS) return cache.data;
+
+  const first = await fetchStats();
+  if (!previousSample) {
+    calculateRates(first, Date.now());
+    await sleep(2000);
+  }
+
+  const latest = await fetchStats();
+  cache = {
+    at: Date.now(),
+    data: publicStats(latest),
+  };
+  return cache.data;
+}
+
 export default async function handler(req, res) {
   try {
-    const now = Date.now();
-    if (!cache.data || now - cache.at >= CACHE_MS) {
-      const upstream = process.env.POOL_STATS_URL || DEFAULT_POOL_STATS_URL;
-      const response = await fetch(upstream, {
-        headers: { accept: "application/json" },
-        cache: "no-store",
-      });
-
-      if (!response.ok) {
-        throw new Error(`Pool API returned HTTP ${response.status}`);
-      }
-
-      cache = {
-        at: now,
-        data: publicStats(await response.json()),
-      };
-    }
-
     res.statusCode = 200;
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "s-maxage=20, stale-while-revalidate=60");
-    res.end(JSON.stringify(cache.data));
+    res.end(JSON.stringify(await getPublicStats()));
   } catch (error) {
     res.statusCode = 502;
     res.setHeader("content-type", "application/json; charset=utf-8");

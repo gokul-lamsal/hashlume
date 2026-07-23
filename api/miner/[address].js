@@ -13,10 +13,11 @@ let previousRates = {
   workers: new Map(),
 };
 
-async function loadStats() {
-  const now = Date.now();
-  if (cache.data && now - cache.at < CACHE_MS) return cache.data;
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
+async function fetchStats() {
   const upstream = process.env.POOL_STATS_URL || process.env.VITE_POOL_STATS_URL || DEFAULT_POOL_STATS_URL;
   const response = await fetch(upstream, {
     headers: { accept: "application/json" },
@@ -25,9 +26,22 @@ async function loadStats() {
 
   if (!response.ok) throw new Error(`Pool API returned HTTP ${response.status}`);
 
-  const data = await response.json();
-  cache = { at: now, data };
-  return data;
+  return response.json();
+}
+
+async function loadStats() {
+  const now = Date.now();
+  if (cache.data && now - cache.at < CACHE_MS) return cache.data;
+
+  const first = await fetchStats();
+  if (!previousSample) {
+    calculateRates(first, Date.now());
+    await sleep(2000);
+  }
+
+  const latest = await fetchStats();
+  cache = { at: Date.now(), data: latest };
+  return latest;
 }
 
 function baseAddress(address = "") {
