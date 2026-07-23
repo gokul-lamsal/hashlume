@@ -1,0 +1,170 @@
+const DEFAULT_POOL_STATS_URL = "https://api.hashlume.xyz/pool/stats";
+const CACHE_MS = 5000;
+
+let cache = {
+  at: 0,
+  data: null,
+};
+
+async function loadStats() {
+  const now = Date.now();
+  if (cache.data && now - cache.at < CACHE_MS) return cache.data;
+
+  const upstream = process.env.POOL_STATS_URL || process.env.VITE_POOL_STATS_URL || DEFAULT_POOL_STATS_URL;
+  const response = await fetch(upstream, {
+    headers: { accept: "application/json" },
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw new Error(`Pool API returned HTTP ${response.status}`);
+  }
+
+  const data = await response.json();
+  cache = { at: now, data };
+  return data;
+}
+
+function currentEffort(stats) {
+  try {
+    const score = BigInt(Math.max(0, Number(stats.total_score || 0)));
+    const networkTarget = BigInt(`0x${stats.network_target || "0"}`);
+    const shareTarget = BigInt(`0x${stats.share_target || "0"}`);
+    if (shareTarget <= 0n || networkTarget <= 0n) return { percent: 0, expected_shares: 0 };
+    const expectedShares = (shareTarget + networkTarget / 2n) / networkTarget;
+    return {
+      percent: Number((score * 10000n) / expectedShares) / 100,
+      expected_shares: Number(expectedShares),
+    };
+  } catch {
+    return { percent: 0, expected_shares: 0 };
+  }
+}
+
+function uniquePaidMinerCount(block, poolAddress) {
+  const addresses = new Set(
+    (block.payouts || [])
+      .map((payout) => String(payout.address || "").toLowerCase())
+      .filter(Boolean),
+  );
+  addresses.delete(String(poolAddress || "").toLowerCase());
+  return addresses.size;
+}
+
+function summarizeBlock(block, stats) {
+  const effort = currentEffort(stats);
+  const paid = (block.payouts || []).reduce((sum, payout) => sum + Number(payout.value || 0), 0);
+  const blockScore = Number(block.total_score || block.score || 0);
+
+  return {
+    height: block.height,
+    hash: block.hash,
+    timestamp: block.timestamp,
+    paid,
+    miner_count: uniquePaidMinerCount(block, stats.pool_address),
+    effort_percent: effort.expected_shares > 0 ? (blockScore / effort.expected_shares) * 100 : 0,
+  };
+}
+
+function minerDetails(stats, address) {
+  const normalized = String(address || "").toLowerCase();
+  const miner = (stats.miners || []).find((item) => String(item.address || "").toLowerCase() === normalized);
+  if (!miner) return null;
+
+  const workers = (stats.workers || []).filter((worker) => String(worker.address || "").toLowerCase() === normalized);
+  const recent_payouts = (stats.recent_blocks || [])
+    .map((block) => ({
+      height: block.height,
+      hash: block.hash,
+      timestamp: block.timestamp,
+      value: (block.payouts || [])
+        .filter((payout) => String(payout.address || "").toLowerCase() === normalized)
+        .reduce((sum, payout) => sum + Number(payout.value || 0), 0),
+    }))
+    .filter((payout) => payout.value > 0)
+    .slice(0, 10);
+
+  return {
+    ...miner,
+    workers,
+    recent_payouts,
+    blocks_won: recent_payouts.length,
+    total_earned: recent_payouts.reduce((sum, payout) => sum + Number(payout.value || 0), 0),
+  };
+}
+
+function json(res, status, body) {
+  res.statusCode = status;
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.setHeader("cache-control", "s-maxage=5, stale-while-revalidate=25");
+  res.end(JSON.stringify(body));
+}
+
+export default async function handler(req, res) {
+  try {
+    const stats = await loadStats();
+    const path = Array.isArray(req.query.path) ? req.query.path : [];
+    const [resource, id] = path;
+
+    if (!resource || resource === "stats") {
+      return json(res, 200, stats);
+    }
+
+    if (resource === "overview") {
+      return json(res, 200, {
+        network_height: stats.network_height,
+        network_hashrate: stats.network_hashrate,
+        pool_hashrate: stats.pool_hashrate,
+        active_miners: stats.active_miners,
+        total_blocks: stats.total_blocks,
+        total_score: stats.total_score,
+        block_reward: stats.block_reward,
+        pool_fee_percent: stats.pool_fee_percent,
+        pool_address: stats.pool_address,
+        share_target: stats.share_target,
+        network_target: stats.network_target,
+        effort: currentEffort(stats),
+      });
+    }
+
+    if (resource === "miners") {
+      return json(res, 200, {
+        miners: stats.miners || [],
+        active_miners: stats.active_miners,
+        total_score: stats.total_score,
+      });
+    }
+
+    if (resource === "miner" && id) {
+      const miner = minerDetails(stats, id);
+      return miner ? json(res, 200, miner) : json(res, 404, { error: "Miner not found" });
+    }
+
+    if (resource === "blocks") {
+      return json(res, 200, {
+        blocks: (stats.recent_blocks || []).map((block) => summarizeBlock(block, stats)),
+      });
+    }
+
+    if (resource === "payouts") {
+      const payouts = [];
+      for (const block of stats.recent_blocks || []) {
+        for (const payout of block.payouts || []) {
+          if (String(payout.address || "").toLowerCase() === String(stats.pool_address || "").toLowerCase()) continue;
+          payouts.push({
+            height: block.height,
+            hash: block.hash,
+            timestamp: block.timestamp,
+            address: payout.address,
+            value: Number(payout.value || 0),
+          });
+        }
+      }
+      return json(res, 200, { payouts: payouts.slice(0, 10) });
+    }
+
+    return json(res, 404, { error: "Unknown API route" });
+  } catch (error) {
+    return json(res, 502, { error: error instanceof Error ? error.message : String(error) });
+  }
+}
