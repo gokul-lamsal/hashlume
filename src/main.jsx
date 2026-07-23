@@ -516,7 +516,7 @@ function App() {
           {error && <Notice tone="danger" title="API error" body={`${error}. Local dev uses a Vite proxy; deployed apps may need a rewrite if CORS is blocked.`} />}
           {!stats && status !== "error" && <Skeleton />}
           {stats && view === "overview" && <Overview stats={stats} rates={rates} />}
-          {stats && view === "miners" && <Miners stats={stats} rates={rates} miners={filteredMiners} onOpen={openMiner} />}
+          {stats && view === "miners" && <Miners stats={stats} rates={rates} miners={filteredMiners} />}
           {stats && view === "miner" && (
             <MinerDetail
               miner={routedMiner}
@@ -643,7 +643,7 @@ function Overview({ stats, rates }) {
   );
 }
 
-function Miners({ stats, rates, miners, onOpen }) {
+function Miners({ stats, rates, miners }) {
   return (
     <div className="stack">
       <Panel title="Miners" icon={Users}>
@@ -668,15 +668,7 @@ function Miners({ stats, rates, miners, onOpen }) {
                 const weight = Number(stats.total_score) ? (Number(miner.score || 0) / Number(stats.total_score)) * 100 : 0;
                 const visibleAddress = displayMinerAddress(miner);
                 return (
-                  <tr
-                    key={miner.address}
-                    className="clickable-row"
-                    onClick={() => onOpen(visibleAddress)}
-                    tabIndex={0}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") onOpen(visibleAddress);
-                    }}
-                  >
+                  <tr key={miner.address}>
                     <td>
                       <div className="miner-address-cell">
                         <span className="address-value">{shortHash(visibleAddress, 12, 8)}</span>
