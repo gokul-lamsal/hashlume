@@ -30,6 +30,7 @@ const DEFAULT_STATS_URL = import.meta.env.VITE_POOL_STATS_URL || "/api/stats";
 const STRATUM_URL = import.meta.env.VITE_STRATUM_URL || "stratum+tcp://midstate.hashlume.xyz:3333";
 const POOL_ADDRESS = import.meta.env.VITE_POOL_ADDRESS || "48ce3e47b564f7d572f4a2305e466e454c77ea16276e4405eb06acc0487dcff0";
 const BOOKMARKED_MINERS_KEY = "hashlume-bookmarked-miners";
+const RATE_CACHE_KEY = "hashlume-live-rates";
 const MINER_DOWNLOADS = [
   {
     id: "linux",
@@ -218,6 +219,36 @@ function baseAddress(address = "") {
   return normalized.length > 64 ? normalized.slice(0, 64) : normalized;
 }
 
+function displayMinerAddress(minerOrAddress = "") {
+  if (typeof minerOrAddress === "string") return baseAddress(minerOrAddress);
+  return baseAddress(minerOrAddress.display_address || minerOrAddress.base_address || minerOrAddress.address || "");
+}
+
+function loadRateCache() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RATE_CACHE_KEY) || "{}");
+    return {
+      pool: Number(parsed.pool || 0),
+      miners: new Map(Object.entries(parsed.miners || {})),
+      workers: new Map(Object.entries(parsed.workers || {})),
+    };
+  } catch {
+    return { pool: 0, miners: new Map(), workers: new Map() };
+  }
+}
+
+function saveRateCache(rates) {
+  try {
+    localStorage.setItem(RATE_CACHE_KEY, JSON.stringify({
+      pool: rates.pool || 0,
+      miners: Object.fromEntries(rates.miners || []),
+      workers: Object.fromEntries(rates.workers || []),
+    }));
+  } catch {
+    // Ignore storage failures; live polling still works.
+  }
+}
+
 function useTheme() {
   const [theme, setTheme] = useState(() => localStorage.getItem("midstate-theme") || "dark");
   useEffect(() => {
@@ -263,7 +294,7 @@ function usePoolStats(url) {
   const previous = useRef(null);
   const successfulPolls = useRef(0);
   const history = useRef({ pool: [], miners: new Map(), workers: new Map() });
-  const [rates, setRates] = useState({ pool: 0, miners: new Map(), workers: new Map() });
+  const [rates, setRates] = useState(() => loadRateCache());
 
   useEffect(() => {
     let cancelled = false;
@@ -281,6 +312,7 @@ function usePoolStats(url) {
         const nextRates = computeRates(data, previous.current, now, history.current);
         previous.current = { data, at: now, rates: nextRates };
         setRates(nextRates);
+        saveRateCache(nextRates);
         setStats(data);
         setLastUpdated(now);
         setStatus("ready");
@@ -291,7 +323,7 @@ function usePoolStats(url) {
         setStatus("error");
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        const nextDelay = successfulPolls.current === 1 ? 5000 : 30000;
+        const nextDelay = successfulPolls.current === 1 ? 2000 : 30000;
         timer = setTimeout(load, nextDelay);
       }
     }
@@ -371,7 +403,7 @@ function App() {
 
   useEffect(() => {
     if (!routedMiner || !minerRoute || minerRoute.length <= 64) return;
-    const base = baseAddress(routedMiner.address);
+    const base = displayMinerAddress(routedMiner);
     window.history.replaceState({}, "", `/miner/${base}`);
     setMinerRoute(base);
   }, [routedMiner, minerRoute]);
@@ -398,7 +430,7 @@ function App() {
       selectView("miners");
       return;
     }
-    const displayAddress = baseAddress(findMinerByAddress(stats?.miners || [], normalized)?.address || normalized);
+    const displayAddress = displayMinerAddress(findMinerByAddress(stats?.miners || [], normalized) || normalized);
     window.history.pushState({}, "", `/miner/${displayAddress}`);
     setMinerRoute(displayAddress);
     setView("miner");
@@ -491,7 +523,7 @@ function App() {
               address={minerRoute}
               stats={stats}
               rates={rates}
-              bookmarked={bookmarkedMiners.includes(baseAddress(routedMiner?.address || minerRoute || ""))}
+              bookmarked={bookmarkedMiners.includes(displayMinerAddress(routedMiner || minerRoute || ""))}
               onToggleBookmark={toggleBookmark}
               onBack={() => selectView("miners")}
             />
@@ -543,7 +575,7 @@ function NavButton({ item, active, onClick }) {
 }
 
 function MyMiners({ bookmarks, activeAddress, onOpen }) {
-  const activeBase = baseAddress(activeAddress);
+  const activeBase = displayMinerAddress(activeAddress);
   return (
     <section className="my-miners">
       <div className="my-miners-title">
@@ -554,13 +586,13 @@ function MyMiners({ bookmarks, activeAddress, onOpen }) {
         <div className="my-miners-list">
           {bookmarks.map((address) => (
             <button
-              className={`my-miner-button ${activeBase === baseAddress(address) ? "active" : ""}`}
+              className={`my-miner-button ${activeBase === displayMinerAddress(address) ? "active" : ""}`}
               onClick={() => onOpen(address)}
               key={address}
-              title={baseAddress(address)}
+              title={displayMinerAddress(address)}
             >
               <Star size={13} fill="currentColor" />
-              <span>{shortHash(baseAddress(address), 8, 6)}</span>
+              <span>{shortHash(displayMinerAddress(address), 8, 6)}</span>
             </button>
           ))}
         </div>
@@ -634,13 +666,27 @@ function Miners({ stats, rates, miners, onOpen }) {
                 const total = accepted + rejected;
                 const efficiency = total ? (accepted / total) * 100 : 100;
                 const weight = Number(stats.total_score) ? (Number(miner.score || 0) / Number(stats.total_score)) * 100 : 0;
-                const base = baseAddress(miner.address);
+                const visibleAddress = displayMinerAddress(miner);
                 return (
-                  <tr key={miner.address}>
+                  <tr
+                    key={miner.address}
+                    className="clickable-row"
+                    onClick={() => onOpen(visibleAddress)}
+                    tabIndex={0}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") onOpen(visibleAddress);
+                    }}
+                  >
                     <td>
                       <div className="miner-address-cell">
-                        <button className="address-link" onClick={() => onOpen(base)}>
-                          {shortHash(base, 12, 8)}
+                        <button
+                          className="address-link"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onOpen(visibleAddress);
+                          }}
+                        >
+                          {shortHash(visibleAddress, 12, 8)}
                         </button>
                       </div>
                     </td>
@@ -663,7 +709,7 @@ function Miners({ stats, rates, miners, onOpen }) {
 }
 
 function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmark, onBack }) {
-  const bookmarkAddress = baseAddress(miner?.address || address);
+  const bookmarkAddress = displayMinerAddress(miner || address);
   const bookmarkAction = (
     <button
       className={`star-button ${bookmarked ? "active" : ""}`}
@@ -679,7 +725,7 @@ function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmar
     return (
       <Panel title="Miner" icon={Users} action={<div className="panel-actions">{bookmarkAction}<button className="secondary-button" onClick={onBack}>Back to miners</button></div>}>
         <div className="miner-detail-head">
-          <code className="long-code">{baseAddress(address) || "No miner address provided"}</code>
+          <code className="long-code">{displayMinerAddress(address) || "No miner address provided"}</code>
         </div>
         <p className="empty-text">This address has no active shares in the current pool window.</p>
       </Panel>
@@ -728,7 +774,7 @@ function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmar
   return (
     <div className="stack">
       <Panel title="Miner Details" icon={Users} action={<div className="panel-actions">{bookmarkAction}<button className="secondary-button" onClick={onBack}>Back to miners</button></div>}>
-        <code className="long-code">{baseAddress(miner.address)}</code>
+        <code className="long-code">{displayMinerAddress(miner)}</code>
       </Panel>
       <section className="metric-grid">
         <MetricCard icon={Gauge} label="Live Hashrate" value={formatLiveHashrate(rates.miners.get(miner.address))} hint="rolling share estimate" tone="green" />

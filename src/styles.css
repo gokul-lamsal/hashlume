@@ -575,6 +575,15 @@ td {
   color: var(--soft);
 }
 
+.clickable-row {
+  cursor: pointer;
+}
+
+.clickable-row:hover td,
+.clickable-row:focus td {
+  background: color-mix(in srgb, var(--green), transparent 94%);
+}
+
 .worker-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));

@@ -51,6 +51,46 @@ function uniquePaidMinerCount(block, poolAddress) {
   return addresses.size;
 }
 
+function baseAddress(address = "") {
+  const normalized = String(address || "").toLowerCase();
+  return normalized.length > 64 ? normalized.slice(0, 64) : normalized;
+}
+
+function shortAddress(address = "", head = 12, tail = 8) {
+  const base = baseAddress(address);
+  return base.length > head + tail + 3 ? `${base.slice(0, head)}...${base.slice(-tail)}` : base;
+}
+
+function publicMiner(miner) {
+  const base = baseAddress(miner.address);
+  return {
+    ...miner,
+    canonical_address: miner.address,
+    base_address: base,
+    display_address: base,
+    truncated_address: shortAddress(base),
+  };
+}
+
+function publicWorker(worker) {
+  const base = baseAddress(worker.address);
+  return {
+    ...worker,
+    canonical_address: worker.address,
+    base_address: base,
+    display_address: base,
+    truncated_address: shortAddress(base),
+  };
+}
+
+function publicStats(stats) {
+  return {
+    ...stats,
+    miners: (stats.miners || []).map(publicMiner),
+    workers: (stats.workers || []).map(publicWorker),
+  };
+}
+
 function summarizeBlock(block, stats) {
   const effort = currentEffort(stats);
   const paid = (block.payouts || []).reduce((sum, payout) => sum + Number(payout.value || 0), 0);
@@ -87,8 +127,8 @@ function minerDetails(stats, address) {
     .slice(0, 10);
 
   return {
-    ...miner,
-    workers,
+    ...publicMiner(miner),
+    workers: workers.map(publicWorker),
     recent_payouts,
     blocks_won: recent_payouts.length,
     total_earned: recent_payouts.reduce((sum, payout) => sum + Number(payout.value || 0), 0),
@@ -109,7 +149,7 @@ export default async function handler(req, res) {
     const [resource, id] = path;
 
     if (!resource || resource === "stats") {
-      return json(res, 200, stats);
+      return json(res, 200, publicStats(stats));
     }
 
     if (resource === "overview") {
@@ -131,7 +171,7 @@ export default async function handler(req, res) {
 
     if (resource === "miners") {
       return json(res, 200, {
-        miners: stats.miners || [],
+        miners: (stats.miners || []).map(publicMiner),
         active_miners: stats.active_miners,
         total_score: stats.total_score,
       });
@@ -157,7 +197,9 @@ export default async function handler(req, res) {
             height: block.height,
             hash: block.hash,
             timestamp: block.timestamp,
-            address: payout.address,
+            address: baseAddress(payout.address),
+            canonical_address: payout.address,
+            truncated_address: shortAddress(payout.address),
             value: Number(payout.value || 0),
           });
         }

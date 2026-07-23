@@ -6,6 +6,46 @@ let cache = {
   data: null,
 };
 
+function baseAddress(address = "") {
+  const normalized = String(address || "").toLowerCase();
+  return normalized.length > 64 ? normalized.slice(0, 64) : normalized;
+}
+
+function shortAddress(address = "", head = 12, tail = 8) {
+  const base = baseAddress(address);
+  return base.length > head + tail + 3 ? `${base.slice(0, head)}...${base.slice(-tail)}` : base;
+}
+
+function publicMiner(miner) {
+  const base = baseAddress(miner.address);
+  return {
+    ...miner,
+    canonical_address: miner.address,
+    base_address: base,
+    display_address: base,
+    truncated_address: shortAddress(base),
+  };
+}
+
+function publicWorker(worker) {
+  const base = baseAddress(worker.address);
+  return {
+    ...worker,
+    canonical_address: worker.address,
+    base_address: base,
+    display_address: base,
+    truncated_address: shortAddress(base),
+  };
+}
+
+function publicStats(stats) {
+  return {
+    ...stats,
+    miners: (stats.miners || []).map(publicMiner),
+    workers: (stats.workers || []).map(publicWorker),
+  };
+}
+
 export default async function handler(req, res) {
   try {
     const now = Date.now();
@@ -22,7 +62,7 @@ export default async function handler(req, res) {
 
       cache = {
         at: now,
-        data: await response.json(),
+        data: publicStats(await response.json()),
       };
     }
 
