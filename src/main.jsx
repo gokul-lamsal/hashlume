@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -29,6 +29,7 @@ import "./styles.css";
 const DEFAULT_STATS_URL = import.meta.env.VITE_POOL_STATS_URL || "/api/stats";
 const STRATUM_URL = import.meta.env.VITE_STRATUM_URL || "stratum+tcp://midstate.hashlume.xyz:3333";
 const POOL_ADDRESS = import.meta.env.VITE_POOL_ADDRESS || "48ce3e47b564f7d572f4a2305e466e454c77ea16276e4405eb06acc0487dcff0";
+const HASHRATE_WINDOW_MS = 60 * 1000;
 const BOOKMARKED_MINERS_KEY = "hashlume-bookmarked-miners";
 const MINER_DOWNLOADS = [
   {
@@ -275,6 +276,8 @@ function usePoolStats(url) {
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const snapshots = useRef([]);
+  const [rates, setRates] = useState({ pool: 0, miners: new Map() });
 
   useEffect(() => {
     let cancelled = false;
@@ -288,8 +291,11 @@ function usePoolStats(url) {
         const data = statsFromPayload(await response.json());
         if (cancelled) return;
 
+        const now = Date.now();
+        const nextRates = calculateRollingRates(data, now, snapshots.current);
+        setRates(nextRates);
         setStats(data);
-        setLastUpdated(Date.now());
+        setLastUpdated(now);
         setStatus("ready");
         setError("");
       } catch (err) {
@@ -297,7 +303,7 @@ function usePoolStats(url) {
         setStatus("error");
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        timer = setTimeout(load, 30000);
+        timer = setTimeout(load, 5000);
       }
     }
 
@@ -310,10 +316,42 @@ function usePoolStats(url) {
 
   return {
     stats,
+    rates,
     status,
     error,
     lastUpdated,
     refresh: () => setRefreshTick((value) => value + 1),
+  };
+}
+
+function calculateRollingRates(data, now, snapshots) {
+  const total = BigInt(Math.max(0, Math.trunc(Number(data.total_score || 0))));
+  const miners = {};
+  for (const miner of data.miners || []) {
+    miners[normalizeAddress(miner.address)] = BigInt(Math.max(0, Math.trunc(Number(miner.score || 0))));
+  }
+
+  const previous = snapshots[snapshots.length - 1];
+  if (previous && total < previous.total) snapshots.length = 0;
+  snapshots.push({ at: now, total, miners });
+  while (snapshots.length && snapshots[0].at < now - HASHRATE_WINDOW_MS) snapshots.shift();
+
+  if (snapshots.length < 2) return { pool: 0, miners: new Map() };
+  const oldest = snapshots[0];
+  const elapsed = (now - oldest.at) / 1000;
+  const hashesPerShare = BigInt(Math.max(0, Math.trunc(Number(data.hashes_per_share || data.hashesPerShare || 0))));
+  if (elapsed <= 0 || hashesPerShare <= 0) return { pool: 0, miners: new Map() };
+
+  const poolDelta = total - oldest.total;
+  const minerRates = new Map();
+  for (const [address, score] of Object.entries(miners)) {
+    const delta = score - (oldest.miners[address] || 0n);
+    minerRates.set(address, delta > 0n ? Number(delta * hashesPerShare) / elapsed : 0);
+  }
+
+  return {
+    pool: poolDelta > 0n ? Number(poolDelta * hashesPerShare) / elapsed : 0,
+    miners: minerRates,
   };
 }
 
@@ -325,7 +363,7 @@ function App() {
   const [mobileNav, setMobileNav] = useState(false);
   const [bookmarkedMiners, toggleBookmark] = useBookmarkedMiners();
   const statsUrl = view === "miner" && minerRoute ? `/api/miner/${minerRoute}` : DEFAULT_STATS_URL;
-  const { stats, status, error, lastUpdated, refresh } = usePoolStats(statsUrl);
+  const { stats, rates, status, error, lastUpdated, refresh } = usePoolStats(statsUrl);
 
   const filteredMiners = useMemo(() => {
     const miners = stats?.miners || [];
@@ -452,13 +490,14 @@ function App() {
         <main className="content">
           {error && <Notice tone="danger" title="API error" body={`${error}. Local dev uses a Vite proxy; deployed apps may need a rewrite if CORS is blocked.`} />}
           {!stats && status !== "error" && <Skeleton />}
-          {stats && view === "overview" && <Overview stats={stats} />}
-          {stats && view === "miners" && <Miners stats={stats} miners={filteredMiners} />}
+          {stats && view === "overview" && <Overview stats={stats} rates={rates} />}
+          {stats && view === "miners" && <Miners stats={stats} rates={rates} miners={filteredMiners} />}
           {stats && view === "miner" && (
             <MinerDetail
               miner={routedMiner}
               address={minerRoute}
               stats={stats}
+              rates={rates}
               bookmarked={bookmarkedMiners.includes(displayMinerAddress(routedMiner || minerRoute || ""))}
               onToggleBookmark={toggleBookmark}
               onBack={() => selectView("miners")}
@@ -549,12 +588,12 @@ function StatusPill({ status, stale }) {
   );
 }
 
-function Overview({ stats }) {
+function Overview({ stats, rates }) {
   const effort = currentEffort(stats);
   return (
     <>
       <section className="metric-grid">
-        <MetricCard icon={Gauge} label="Pool Hashrate" value={formatLiveHashrate(stats.pool_hashrate)} hint={`${formatNumber(stats.total_score)} shares staked`} tone="green" />
+        <MetricCard icon={Gauge} label="Pool Hashrate" value={formatLiveHashrate(rates.pool)} hint={`${formatNumber(stats.total_score)} shares staked`} tone="green" />
         <MetricCard icon={Activity} label="Network Hashrate" value={formatHashrate(stats.network_hashrate)} hint={`height ${formatNumber(stats.network_height)}`} />
         <MetricCard icon={Users} label="Active Miners" value={formatNumber(stats.active_miners)} hint={`${formatNumber(stats.workers?.length || 0)} workers visible`} tone="amber" />
         <MetricCard icon={Blocks} label="Total Pool Blocks" value={formatNumber(stats.total_blocks)} hint="all-time accepted pool blocks" tone="green" />
@@ -577,7 +616,7 @@ function Overview({ stats }) {
   );
 }
 
-function Miners({ stats, miners }) {
+function Miners({ stats, rates, miners }) {
   return (
     <div className="stack">
       <Panel title="Miners" icon={Users}>
@@ -608,7 +647,7 @@ function Miners({ stats, miners }) {
                         <span className="address-value">{shortHash(visibleAddress, 12, 8)}</span>
                       </div>
                     </td>
-                    <td>{formatLiveHashrate(miner.hashrate)}</td>
+                    <td>{formatLiveHashrate(rates.miners.get(normalizeAddress(miner.address)))}</td>
                     <td>{formatNumber(accepted)}</td>
                     <td>{formatNumber(rejected)}</td>
                     <td>{formatNumber(weight, 2)}%</td>
@@ -626,7 +665,7 @@ function Miners({ stats, miners }) {
   );
 }
 
-function MinerDetail({ miner, address, stats, bookmarked, onToggleBookmark, onBack }) {
+function MinerDetail({ miner, address, stats, rates, bookmarked, onToggleBookmark, onBack }) {
   const bookmarkAddress = displayMinerAddress(miner || address);
   const bookmarkAction = (
     <button
@@ -655,7 +694,7 @@ function MinerDetail({ miner, address, stats, bookmarked, onToggleBookmark, onBa
   const total = accepted + rejected;
   const efficiency = total ? (accepted / total) * 100 : 100;
   const weight = Number(stats.total_score) ? (Number(miner.score || 0) / Number(stats.total_score)) * 100 : 0;
-  const liveHashrate = Number(miner.hashrate || 0);
+  const liveHashrate = Number(rates.miners.get(normalizeAddress(miner.address)) || 0);
   const feeMultiplier = Math.max(0, 1 - Number(stats.pool_fee_percent || 0) / 100);
   const recentBlocks = stats.recent_blocks || [];
   const recentPayouts = (miner.recent_payouts || recentBlocks
@@ -688,7 +727,7 @@ function MinerDetail({ miner, address, stats, bookmarked, onToggleBookmark, onBa
         <code className="long-code">{displayMinerAddress(miner)}</code>
       </Panel>
       <section className="metric-grid">
-        <MetricCard icon={Gauge} label="Live Hashrate" value={formatLiveHashrate(miner.hashrate)} hint="from pool API" tone="green" />
+        <MetricCard icon={Gauge} label="Live Hashrate" value={formatLiveHashrate(liveHashrate)} hint="60s rolling share estimate" tone="green" />
         <MetricCard icon={CheckCircle2} label="Active Shares" value={formatNumber(miner.score)} hint={`${formatNumber(weight, 2)}% of current block`} />
         <MetricCard icon={Blocks} label="Blocks Won" value={formatNumber(payoutSummary.blocksWon)} hint={`of last ${formatNumber(recentBlocksCount)} blocks`} />
         <MetricCard icon={Wallet} label="Total Earned" value={formatGmds(payoutSummary.totalEarned)} hint={`across last ${formatNumber(recentBlocksCount)} blocks`} />
@@ -701,7 +740,6 @@ function MinerDetail({ miner, address, stats, bookmarked, onToggleBookmark, onBa
             <thead>
               <tr>
                 <th>Worker</th>
-                <th>Live Hashrate</th>
                 <th>Active Shares</th>
               </tr>
             </thead>
@@ -710,12 +748,11 @@ function MinerDetail({ miner, address, stats, bookmarked, onToggleBookmark, onBa
                 return (
                   <tr key={`${worker.address}:${worker.worker}`}>
                     <td>{worker.worker || "unnamed"}</td>
-                    <td>{formatLiveHashrate(worker.hashrate)}</td>
                     <td>{formatNumber(worker.score)}</td>
                   </tr>
                 );
               })}
-              {!workers.length && <EmptyRow cols={3} text="No active workers for this miner." />}
+              {!workers.length && <EmptyRow cols={2} text="No active workers for this miner." />}
             </tbody>
           </table>
         </div>

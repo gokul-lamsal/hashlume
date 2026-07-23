@@ -1,7 +1,6 @@
 const DEFAULT_POOL_STATS_URL = "https://api.hashlume.xyz/pool/stats";
 const CACHE_MS = 5000;
 const UPSTREAM_TIMEOUT_MS = 4500;
-const WARM_SAMPLE_MS = 1000;
 
 let cache = {
   at: 0,
@@ -14,10 +13,6 @@ let previousRates = {
   miners: new Map(),
   workers: new Map(),
 };
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 async function fetchStats() {
   const controller = new AbortController();
@@ -137,12 +132,6 @@ function publicStats(stats) {
 async function getPublicStats() {
   const now = Date.now();
   if (cache.data && now - cache.at < CACHE_MS) return cache.data;
-
-  const first = await fetchStats();
-  if (!previousSample) {
-    calculateRates(first, Date.now());
-    await sleep(WARM_SAMPLE_MS);
-  }
 
   const latest = await fetchStats();
   cache = {
