@@ -6,6 +6,13 @@ let cache = {
   data: null,
 };
 
+let previousSample = null;
+let previousRates = {
+  pool: 0,
+  miners: new Map(),
+  workers: new Map(),
+};
+
 function baseAddress(address = "") {
   const normalized = String(address || "").toLowerCase();
   return normalized.length > 64 ? normalized.slice(0, 64) : normalized;
@@ -16,27 +23,60 @@ function shortAddress(address = "", head = 12, tail = 8) {
   return base.length > head + tail + 3 ? `${base.slice(0, head)}...${base.slice(-tail)}` : base;
 }
 
-function secondsSinceLatestBlock(stats) {
-  const latest = (stats.recent_blocks || [])[0];
-  const raw = Number(latest?.timestamp || latest?.block_ts || 0);
-  if (!Number.isFinite(raw) || raw <= 0) return 0;
-  const ms = raw > 10_000_000_000 ? raw : raw * 1000;
-  return Math.max(2, (Date.now() - ms) / 1000);
+function scoreMap(items = [], keyForItem) {
+  const map = new Map();
+  for (const item of items) {
+    map.set(keyForItem(item), Number(item.score || 0));
+  }
+  return map;
 }
 
-function scoreHashrate(stats, score) {
-  const elapsed = secondsSinceLatestBlock(stats);
+function calculateRates(stats, now) {
   const hashesPerShare = Number(stats.hashes_per_share || stats.hashesPerShare || 0);
-  const shares = Number(score || 0);
-  if (elapsed <= 0 || hashesPerShare <= 0 || shares <= 0) return 0;
-  return (shares * hashesPerShare) / elapsed;
+  const current = {
+    at: now,
+    totalScore: Number(stats.total_score || 0),
+    miners: scoreMap(stats.miners, (miner) => miner.address),
+    workers: scoreMap(stats.workers, (worker) => `${worker.address}:${worker.worker}`),
+  };
+
+  if (!previousSample || hashesPerShare <= 0) {
+    previousSample = current;
+    return previousRates;
+  }
+
+  const elapsed = (now - previousSample.at) / 1000;
+  if (elapsed <= 0) return previousRates;
+
+  const rateFromDelta = (currentScore, previousScore, fallback = 0) => {
+    const delta = Number(currentScore || 0) - Number(previousScore || 0);
+    return delta > 0 ? (delta * hashesPerShare) / elapsed : fallback;
+  };
+
+  const miners = new Map();
+  for (const [address, score] of current.miners) {
+    miners.set(address, rateFromDelta(score, previousSample.miners.get(address), previousRates.miners.get(address) || 0));
+  }
+
+  const workers = new Map();
+  for (const [workerKey, score] of current.workers) {
+    workers.set(workerKey, rateFromDelta(score, previousSample.workers.get(workerKey), previousRates.workers.get(workerKey) || 0));
+  }
+
+  previousRates = {
+    pool: rateFromDelta(current.totalScore, previousSample.totalScore, previousRates.pool),
+    miners,
+    workers,
+  };
+  previousSample = current;
+  return previousRates;
 }
 
-function publicMiner(miner, stats) {
+function publicMiner(miner, rates) {
   const base = baseAddress(miner.address);
   return {
     ...miner,
-    hashrate: Number(miner.hashrate || 0) || scoreHashrate(stats, miner.score),
+    hashrate: Number(miner.hashrate || 0) || rates.miners.get(miner.address) || 0,
     canonical_address: miner.address,
     base_address: base,
     display_address: base,
@@ -44,11 +84,11 @@ function publicMiner(miner, stats) {
   };
 }
 
-function publicWorker(worker) {
+function publicWorker(worker, rates) {
   const base = baseAddress(worker.address);
   return {
     ...worker,
-    hashrate: Number(worker.hashrate || 0),
+    hashrate: Number(worker.hashrate || 0) || rates.workers.get(`${worker.address}:${worker.worker}`) || 0,
     canonical_address: worker.address,
     base_address: base,
     display_address: base,
@@ -57,12 +97,13 @@ function publicWorker(worker) {
 }
 
 function publicStats(stats) {
-  const poolHashrate = Number(stats.pool_hashrate || 0) || scoreHashrate(stats, stats.total_score);
+  const rates = calculateRates(stats, Date.now());
+  const poolHashrate = Number(stats.pool_hashrate || 0) || rates.pool;
   return {
     ...stats,
     pool_hashrate: poolHashrate,
-    miners: (stats.miners || []).map((miner) => publicMiner(miner, stats)),
-    workers: (stats.workers || []).map(publicWorker),
+    miners: (stats.miners || []).map((miner) => publicMiner(miner, rates)),
+    workers: (stats.workers || []).map((worker) => publicWorker(worker, rates)),
   };
 }
 

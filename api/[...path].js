@@ -6,6 +6,13 @@ let cache = {
   data: null,
 };
 
+let previousSample = null;
+let previousRates = {
+  pool: 0,
+  miners: new Map(),
+  workers: new Map(),
+};
+
 async function loadStats() {
   const now = Date.now();
   if (cache.data && now - cache.at < CACHE_MS) return cache.data;
@@ -61,27 +68,60 @@ function shortAddress(address = "", head = 12, tail = 8) {
   return base.length > head + tail + 3 ? `${base.slice(0, head)}...${base.slice(-tail)}` : base;
 }
 
-function secondsSinceLatestBlock(stats) {
-  const latest = (stats.recent_blocks || [])[0];
-  const raw = Number(latest?.timestamp || latest?.block_ts || 0);
-  if (!Number.isFinite(raw) || raw <= 0) return 0;
-  const ms = raw > 10_000_000_000 ? raw : raw * 1000;
-  return Math.max(2, (Date.now() - ms) / 1000);
+function scoreMap(items = [], keyForItem) {
+  const map = new Map();
+  for (const item of items) {
+    map.set(keyForItem(item), Number(item.score || 0));
+  }
+  return map;
 }
 
-function scoreHashrate(stats, score) {
-  const elapsed = secondsSinceLatestBlock(stats);
+function calculateRates(stats, now) {
   const hashesPerShare = Number(stats.hashes_per_share || stats.hashesPerShare || 0);
-  const shares = Number(score || 0);
-  if (elapsed <= 0 || hashesPerShare <= 0 || shares <= 0) return 0;
-  return (shares * hashesPerShare) / elapsed;
+  const current = {
+    at: now,
+    totalScore: Number(stats.total_score || 0),
+    miners: scoreMap(stats.miners, (miner) => miner.address),
+    workers: scoreMap(stats.workers, (worker) => `${worker.address}:${worker.worker}`),
+  };
+
+  if (!previousSample || hashesPerShare <= 0) {
+    previousSample = current;
+    return previousRates;
+  }
+
+  const elapsed = (now - previousSample.at) / 1000;
+  if (elapsed <= 0) return previousRates;
+
+  const rateFromDelta = (currentScore, previousScore, fallback = 0) => {
+    const delta = Number(currentScore || 0) - Number(previousScore || 0);
+    return delta > 0 ? (delta * hashesPerShare) / elapsed : fallback;
+  };
+
+  const miners = new Map();
+  for (const [address, score] of current.miners) {
+    miners.set(address, rateFromDelta(score, previousSample.miners.get(address), previousRates.miners.get(address) || 0));
+  }
+
+  const workers = new Map();
+  for (const [workerKey, score] of current.workers) {
+    workers.set(workerKey, rateFromDelta(score, previousSample.workers.get(workerKey), previousRates.workers.get(workerKey) || 0));
+  }
+
+  previousRates = {
+    pool: rateFromDelta(current.totalScore, previousSample.totalScore, previousRates.pool),
+    miners,
+    workers,
+  };
+  previousSample = current;
+  return previousRates;
 }
 
-function publicMiner(miner, stats) {
+function publicMiner(miner, rates) {
   const base = baseAddress(miner.address);
   return {
     ...miner,
-    hashrate: Number(miner.hashrate || 0) || scoreHashrate(stats, miner.score),
+    hashrate: Number(miner.hashrate || 0) || rates.miners.get(miner.address) || 0,
     canonical_address: miner.address,
     base_address: base,
     display_address: base,
@@ -89,11 +129,11 @@ function publicMiner(miner, stats) {
   };
 }
 
-function publicWorker(worker) {
+function publicWorker(worker, rates) {
   const base = baseAddress(worker.address);
   return {
     ...worker,
-    hashrate: Number(worker.hashrate || 0),
+    hashrate: Number(worker.hashrate || 0) || rates.workers.get(`${worker.address}:${worker.worker}`) || 0,
     canonical_address: worker.address,
     base_address: base,
     display_address: base,
@@ -102,12 +142,13 @@ function publicWorker(worker) {
 }
 
 function publicStats(stats) {
-  const poolHashrate = Number(stats.pool_hashrate || 0) || scoreHashrate(stats, stats.total_score);
+  const rates = calculateRates(stats, Date.now());
+  const poolHashrate = Number(stats.pool_hashrate || 0) || rates.pool;
   return {
     ...stats,
     pool_hashrate: poolHashrate,
-    miners: (stats.miners || []).map((miner) => publicMiner(miner, stats)),
-    workers: (stats.workers || []).map(publicWorker),
+    miners: (stats.miners || []).map((miner) => publicMiner(miner, rates)),
+    workers: (stats.workers || []).map((worker) => publicWorker(worker, rates)),
   };
 }
 
@@ -126,7 +167,7 @@ function summarizeBlock(block, stats) {
   };
 }
 
-function minerDetails(stats, address) {
+function minerDetails(stats, address, rates) {
   const normalized = String(address || "").toLowerCase();
   const miner = (stats.miners || []).find((item) => String(item.address || "").toLowerCase() === normalized)
     || (stats.miners || []).find((item) => String(item.address || "").toLowerCase().startsWith(normalized));
@@ -147,8 +188,8 @@ function minerDetails(stats, address) {
     .slice(0, 10);
 
   return {
-    ...publicMiner(miner, stats),
-    workers: workers.map(publicWorker),
+    ...publicMiner(miner, rates),
+    workers: workers.map((worker) => publicWorker(worker, rates)),
     recent_payouts,
     blocks_won: recent_payouts.length,
     total_earned: recent_payouts.reduce((sum, payout) => sum + Number(payout.value || 0), 0),
@@ -165,6 +206,7 @@ function json(res, status, body) {
 export default async function handler(req, res) {
   try {
     const stats = await loadStats();
+    const rates = calculateRates(stats, Date.now());
     const path = Array.isArray(req.query.path) ? req.query.path : [];
     const [resource, id] = path;
 
@@ -176,7 +218,7 @@ export default async function handler(req, res) {
       return json(res, 200, {
         network_height: stats.network_height,
         network_hashrate: stats.network_hashrate,
-        pool_hashrate: Number(stats.pool_hashrate || 0) || scoreHashrate(stats, stats.total_score),
+        pool_hashrate: Number(stats.pool_hashrate || 0) || rates.pool,
         active_miners: stats.active_miners,
         total_blocks: stats.total_blocks,
         total_score: stats.total_score,
@@ -191,14 +233,14 @@ export default async function handler(req, res) {
 
     if (resource === "miners") {
       return json(res, 200, {
-        miners: (stats.miners || []).map((miner) => publicMiner(miner, stats)),
+        miners: (stats.miners || []).map((miner) => publicMiner(miner, rates)),
         active_miners: stats.active_miners,
         total_score: stats.total_score,
       });
     }
 
     if (resource === "miner" && id) {
-      const miner = minerDetails(stats, id);
+      const miner = minerDetails(stats, id, rates);
       return miner ? json(res, 200, miner) : json(res, 404, { error: "Miner not found" });
     }
 
