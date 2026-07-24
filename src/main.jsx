@@ -34,16 +34,17 @@ const POOL_ADDRESS = import.meta.env.VITE_POOL_ADDRESS || "48ce3e47b564f7d572f4a
 const HASHRATE_WINDOW_MS = 60 * 1000;
 const TWO_256 = 1n << 256n;
 const BOOKMARKED_MINERS_KEY = "hashlume-bookmarked-miners";
+const MINER_RELEASE_TAG = "v0.3.0-cmp.6";
 const MINER_DOWNLOADS = [
   {
     id: "linux",
     label: "Linux",
-    href: "https://github.com/hashlume/midstate-native-cuda-miner/releases/download/v0.3.0-cmp.2/midstate-native-cuda-miner-linux-x86_64-cuda12.tar.gz",
+    href: `https://github.com/hashlume/midstate-native-cuda-miner/releases/download/${MINER_RELEASE_TAG}/midstate-native-cuda-miner-linux-x86_64-cuda12.tar.gz`,
   },
   {
     id: "windows",
     label: "Windows",
-    href: "https://github.com/hashlume/midstate-native-cuda-miner/releases/download/v0.3.0-cmp.2/midstate-native-cuda-miner-windows-x86_64-cuda12.zip",
+    href: `https://github.com/hashlume/midstate-native-cuda-miner/releases/download/${MINER_RELEASE_TAG}/midstate-native-cuda-miner-windows-x86_64-cuda12.zip`,
   },
 ];
 const MINER_OPTIONS = [
@@ -79,8 +80,8 @@ const MINER_OPTIONS = [
   },
   {
     flag: "--batch",
-    value: "131072",
-    description: "Nonce work per GPU batch. Smaller reacts faster; larger can increase stale-work delay.",
+    value: "0",
+    description: "Auto-tunes batch size for the GPU. Use 0 for normal mining; set a fixed value only for testing.",
   },
   {
     flag: "--max-submit-per-batch",
@@ -1016,25 +1017,11 @@ function Connect() {
   const linuxCommand = `./midstate-native-cuda-miner \\
   -o ${mode.endpoint} \\
   -a ${payoutAddress} \\
-  -w ${workerName} \\
-  --blocks 0 \\
-  --threads 128 \\
-  --chains-per-thread 0 \\
-  --batch 131072 \\
-  --max-submit-per-batch 2 \\
-  --max-outstanding-shares 32 \\
-  --response-timeout-secs 120`;
+  -w ${workerName}`;
   const windowsCommand = `.\\midstate-native-cuda-miner.exe \`
   -o ${mode.endpoint} \`
   -a ${payoutAddress} \`
-  -w ${workerName} \`
-  --blocks 0 \`
-  --threads 128 \`
-  --chains-per-thread 0 \`
-  --batch 131072 \`
-  --max-submit-per-batch 2 \`
-  --max-outstanding-shares 32 \`
-  --response-timeout-secs 120`;
+  -w ${workerName}`;
   const command = platform === "windows" ? windowsCommand : linuxCommand;
 
   return (
@@ -1179,11 +1166,14 @@ function CopyButton({ value }) {
   async function copy() {
     await navigator.clipboard.writeText(value || "");
     setDone(true);
-    setTimeout(() => setDone(false), 1200);
+    window.setTimeout(() => setDone(false), 1200);
   }
   return (
-    <button className="icon-btn" onClick={copy} title={done ? "Copied" : "Copy"}>
-      <Copy size={17} />
+    <button className={`icon-btn copy-btn ${done ? "done" : ""}`} onClick={copy} title={done ? "Copied" : "Copy"} aria-label={done ? "Copied" : "Copy"}>
+      <span className="copy-icon-swap" aria-hidden="true">
+        <Copy size={17} className="copy-icon copy-icon-copy" />
+        <CheckCircle2 size={17} className="copy-icon copy-icon-check" />
+      </span>
     </button>
   );
 }

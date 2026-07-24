@@ -330,11 +330,56 @@ a {
   color: var(--soft);
   background: var(--surface);
   cursor: pointer;
+  transition: color 180ms ease, border-color 180ms ease, background-color 180ms ease, transform 180ms ease;
 }
 
 .icon-btn:hover {
   color: var(--text);
   border-color: color-mix(in srgb, var(--green), var(--border) 55%);
+}
+
+.copy-btn {
+  overflow: hidden;
+}
+
+.copy-btn.done {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green), var(--border) 35%);
+  background: color-mix(in srgb, var(--green), var(--surface) 88%);
+}
+
+.copy-icon-swap {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.copy-icon {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.copy-icon-copy {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.copy-icon-check {
+  opacity: 0;
+  transform: scale(0.72) rotate(-18deg);
+}
+
+.copy-btn.done .copy-icon-copy {
+  opacity: 0;
+  transform: scale(0.72) rotate(18deg);
+}
+
+.copy-btn.done .copy-icon-check {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
 }
 
 .refresh-spin {
