@@ -237,6 +237,13 @@ function poolHashrateFromStats(stats, sampledRate = 0) {
   return score > 0 && hashesPerShare > 0 && elapsed > 0 ? (score * hashesPerShare) / elapsed : 0;
 }
 
+function poolDominance(poolHashrate, networkHashrate) {
+  const pool = Number(poolHashrate || 0);
+  const network = Number(networkHashrate || 0);
+  if (!Number.isFinite(pool) || !Number.isFinite(network) || pool <= 0 || network <= 0) return null;
+  return (pool / network) * 100;
+}
+
 function minerRouteFromPath(pathname) {
   const modeMatch = pathname.match(/^\/miner\/(pool|solo)\/([a-f0-9]{64,72})\/?$/i);
   if (modeMatch) return { mode: modeMatch[1].toLowerCase(), address: modeMatch[2].toLowerCase() };
@@ -758,6 +765,8 @@ function StatusPill({ status, stale }) {
 function Overview({ title = "Pool Overview", modeLabel = "pool", stats, rates }) {
   const effort = currentEffort(stats);
   const poolHashrate = poolHashrateFromStats(stats, rates.pool);
+  const dominance = poolDominance(poolHashrate, stats.network_hashrate);
+  const dominanceLabel = modeLabel === "solo" ? "solo dominance" : "pool dominance";
   return (
     <>
       <Panel title={title} icon={modeLabel === "solo" ? Pickaxe : LayoutDashboard}>
@@ -768,7 +777,13 @@ function Overview({ title = "Pool Overview", modeLabel = "pool", stats, rates })
         </dl>
       </Panel>
       <section className="metric-grid">
-        <MetricCard icon={Gauge} label={modeLabel === "solo" ? "Solo Hashrate" : "Pool Hashrate"} value={formatLiveHashrate(poolHashrate)} hint={`${formatNumber(stats.total_score)} shares staked`} tone="green" />
+        <MetricCard
+          icon={Gauge}
+          label={modeLabel === "solo" ? "Solo Hashrate" : "Pool Hashrate"}
+          value={formatLiveHashrate(poolHashrate)}
+          hint={dominance !== null ? `${formatNumber(dominance, 2)}% ${dominanceLabel}` : `${formatNumber(stats.total_score)} shares staked`}
+          tone="green"
+        />
         <MetricCard icon={Activity} label="Network Hashrate" value={formatHashrate(stats.network_hashrate)} hint={`height ${formatNumber(stats.network_height)}`} />
         <MetricCard icon={Users} label="Active Miners" value={formatNumber(stats.active_miners)} hint={`${formatNumber(stats.workers?.length || 0)} workers visible`} tone="amber" />
         <MetricCard icon={Blocks} label="Total Pool Blocks" value={formatNumber(stats.total_blocks)} hint="all-time accepted pool blocks" tone="green" />
