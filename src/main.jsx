@@ -901,7 +901,22 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
       * (86400 / Math.max(1, Number(stats.block_time_secs || 60)))
       * feeMultiplier
     : 0;
-  const workers = (stats.workers || []).filter((worker) => worker.address.toLowerCase() === miner.address.toLowerCase());
+  const activeWorkerCutoff = Math.floor(Date.now() / 1000) - 600;
+  const workerBlockCount = (workerName) => recentBlocks.filter((block) => {
+    const blockWorker = String(block.worker || "").toLowerCase();
+    if (blockWorker !== String(workerName || "").toLowerCase()) return false;
+    const blockMiner = String(block.miner || block.miner_address || block.address || "").toLowerCase();
+    return !blockMiner || blockMiner === miner.address.toLowerCase();
+  }).length;
+  const hasWorkerActivityTimestamps = (stats.workers || []).some((worker) => Number(worker.last_share_at || 0) > 0);
+  const workers = (stats.workers || [])
+    .filter((worker) => worker.address.toLowerCase() === miner.address.toLowerCase())
+    .filter((worker) => !hasWorkerActivityTimestamps || Number(worker.last_share_at || 0) >= activeWorkerCutoff)
+    .map((worker) => ({
+      ...worker,
+      blocks_found: Number(worker.blocks_found ?? workerBlockCount(worker.worker)),
+    }))
+    .sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
 
   return (
     <div className="stack">
@@ -923,6 +938,7 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
               <tr>
                 <th>Worker</th>
                 <th>Active Shares</th>
+                <th>Blocks Found</th>
               </tr>
             </thead>
             <tbody>
@@ -931,10 +947,11 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
                   <tr key={`${worker.address}:${worker.worker}`}>
                     <td>{worker.worker || "unnamed"}</td>
                     <td>{formatNumber(worker.score)}</td>
+                    <td>{formatNumber(worker.blocks_found)}</td>
                   </tr>
                 );
               })}
-              {!workers.length && <EmptyRow cols={2} text="No active workers for this miner." />}
+              {!workers.length && <EmptyRow cols={3} text="No workers with shares in the last 10 minutes." />}
             </tbody>
           </table>
         </div>
