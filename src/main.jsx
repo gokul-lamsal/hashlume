@@ -985,7 +985,12 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
       </Panel>
       <section className="metric-grid">
         <MetricCard icon={Gauge} label="Live Hashrate" value={formatLiveHashrate(liveHashrate)} hint="60s rolling share estimate" tone="green" />
-        <MetricCard icon={CheckCircle2} label="Active Shares" value={formatNumber(miner.score)} hint={`${formatNumber(weight, 2)}% of current block`} />
+        <MetricCard
+          icon={CheckCircle2}
+          label={modeLabel === "pool" ? "1h PPLNS Shares" : "Solo Shares"}
+          value={formatNumber(miner.score)}
+          hint={modeLabel === "pool" ? `${formatNumber(weight, 2)}% of next pool block` : `${formatNumber(weight, 2)}% of solo activity`}
+        />
         <MetricCard icon={Blocks} label="Blocks Last Hour" value={formatNumber(blocksLastHour)} hint="found in the last 60 minutes" />
         <MetricCard icon={Wallet} label="Total Earned" value={formatGmds(payoutSummary.totalEarned)} hint={`across last ${formatNumber(recentBlocksCount)} blocks`} />
         <MetricCard icon={ShieldCheck} label="Share Efficiency" value={`${formatNumber(efficiency, 1)}%`} hint={`${formatNumber(accepted)} accepted / ${formatNumber(rejected)} rejected`} tone="amber" />
@@ -996,7 +1001,7 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
             <thead>
               <tr>
                 <th>Worker</th>
-                <th>Active Shares</th>
+                <th>{modeLabel === "pool" ? "1h Shares" : "Solo Shares"}</th>
                 <th>Blocks Found</th>
               </tr>
             </thead>
