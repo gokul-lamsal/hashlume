@@ -194,6 +194,12 @@ function formatAge(timestamp) {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
+function timestampMs(timestamp) {
+  const raw = Number(timestamp);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return raw > 10_000_000_000 ? raw : raw * 1000;
+}
+
 function currentEffort(stats) {
   try {
     const score = BigInt(Math.max(0, Number(stats.total_score || 0)));
@@ -335,6 +341,16 @@ function baseAddress(address = "") {
 function displayMinerAddress(minerOrAddress = "") {
   if (typeof minerOrAddress === "string") return baseAddress(minerOrAddress);
   return baseAddress(minerOrAddress.display_address || minerOrAddress.base_address || minerOrAddress.address || "");
+}
+
+function blockBelongsToMiner(block, minerAddress) {
+  const normalizedMiner = normalizeAddress(minerAddress);
+  if (!normalizedMiner) return false;
+
+  const blockMiner = normalizeAddress(block.miner || block.miner_address || block.address || "");
+  if (blockMiner && addressMatches(blockMiner, normalizedMiner)) return true;
+
+  return (block.payouts || []).some((payout) => addressMatches(payout.address || "", normalizedMiner) && Number(payout.value || 0) > 0);
 }
 
 function statsFromPayload(data) {
@@ -907,9 +923,13 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
     .filter((payout) => payout.value > 0))
     .slice(0, 10);
   const payoutSummary = {
-    blocksWon: Number(miner.blocks_won ?? recentPayouts.length),
     totalEarned: Number(miner.total_earned ?? recentPayouts.reduce((sum, payout) => sum + Number(payout.value || 0), 0)),
   };
+  const lastHourCutoff = Date.now() - 60 * 60 * 1000;
+  const blocksLastHour = recentBlocks.filter((block) => (
+    timestampMs(block.timestamp || block.block_ts) >= lastHourCutoff
+      && blockBelongsToMiner(block, miner.address)
+  )).length;
   const recentBlocksCount = Number(miner.recent_blocks_count ?? recentBlocks.length);
   const estimatedDaily = Number(stats.network_hashrate) > 0 && liveHashrate > 0
     ? (liveHashrate / Number(stats.network_hashrate))
@@ -942,7 +962,7 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
       <section className="metric-grid">
         <MetricCard icon={Gauge} label="Live Hashrate" value={formatLiveHashrate(liveHashrate)} hint="60s rolling share estimate" tone="green" />
         <MetricCard icon={CheckCircle2} label="Active Shares" value={formatNumber(miner.score)} hint={`${formatNumber(weight, 2)}% of current block`} />
-        <MetricCard icon={Blocks} label="Blocks Won" value={formatNumber(payoutSummary.blocksWon)} hint={`of last ${formatNumber(recentBlocksCount)} blocks`} />
+        <MetricCard icon={Blocks} label="Blocks Last Hour" value={formatNumber(blocksLastHour)} hint="found in the last 60 minutes" />
         <MetricCard icon={Wallet} label="Total Earned" value={formatGmds(payoutSummary.totalEarned)} hint={`across last ${formatNumber(recentBlocksCount)} blocks`} />
         <MetricCard icon={Gauge} label="Est. Coins / Day" value={liveHashrate > 0 ? formatMds(estimatedDaily) : <InlineSkeleton label="Sampling" />} hint="at current hashrate" tone="green" />
         <MetricCard icon={ShieldCheck} label="Share Efficiency" value={`${formatNumber(efficiency, 1)}%`} hint={`${formatNumber(accepted)} accepted / ${formatNumber(rejected)} rejected`} tone="amber" />
