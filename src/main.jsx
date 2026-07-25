@@ -515,6 +515,7 @@ function App() {
   const [query, setQuery] = useState("");
   const [searchError, setSearchError] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
+  const [lastMinerMatch, setLastMinerMatch] = useState(null);
   const [bookmarkedMiners, toggleBookmark] = useBookmarkedMiners();
   const poolStatsState = usePoolStats(DEFAULT_STATS_URL);
   const soloStatsState = usePoolStats(SOLO_STATS_URL);
@@ -538,7 +539,13 @@ function App() {
   const lastUpdatedLabel = lastUpdated ? new Date(lastUpdated).toLocaleTimeString() : "waiting";
   const stale = lastUpdated ? Date.now() - lastUpdated > 90000 : false;
   const routedMinerMatch = findMinerForMode(poolStatsState.stats, poolStatsState.rates, soloStatsState.stats, soloStatsState.rates, minerRoute, minerRouteMode);
-  const routedMiner = routedMinerMatch?.miner || null;
+  const cachedMinerMatch = lastMinerMatch
+    && lastMinerMatch.route === minerRoute
+    && lastMinerMatch.mode === (minerRouteMode || lastMinerMatch.mode)
+    ? lastMinerMatch.match
+    : null;
+  const effectiveMinerMatch = routedMinerMatch || cachedMinerMatch;
+  const routedMiner = effectiveMinerMatch?.miner || null;
   const minerStatsState = minerRouteMode === "solo" ? soloStatsState : poolStatsState;
   const showOverviewApiError = (view === "pool-overview" || view === "solo-overview") && error;
   const showMinerApiError = view === "miner" && !minerStatsState.stats && minerStatsState.error;
@@ -546,11 +553,20 @@ function App() {
   useEffect(() => {
     if (!routedMiner || !minerRoute || minerRoute.length <= 64) return;
     const base = displayMinerAddress(routedMiner);
-    const mode = routedMinerMatch?.mode || minerRouteMode || "pool";
+    const mode = effectiveMinerMatch?.mode || minerRouteMode || "pool";
     window.history.replaceState({}, "", `/miner/${mode}/${base}`);
     setMinerRoute(base);
     setMinerRouteMode(mode);
-  }, [routedMiner, routedMinerMatch?.mode, minerRoute, minerRouteMode]);
+  }, [routedMiner, effectiveMinerMatch?.mode, minerRoute, minerRouteMode]);
+
+  useEffect(() => {
+    if (!routedMinerMatch || !minerRoute) return;
+    setLastMinerMatch({
+      route: displayMinerAddress(routedMinerMatch.miner),
+      mode: routedMinerMatch.mode || minerRouteMode || "pool",
+      match: routedMinerMatch,
+    });
+  }, [routedMinerMatch, minerRoute, minerRouteMode]);
 
   useEffect(() => {
     function syncRoute() {
@@ -683,12 +699,12 @@ function App() {
             <MinerDetail
               miner={routedMiner}
               address={minerRoute}
-              stats={routedMinerMatch?.stats || (minerRouteMode === "solo" ? soloStatsState.stats : poolStatsState.stats) || stats}
-              rates={routedMinerMatch?.rates || (minerRouteMode === "solo" ? soloStatsState.rates : poolStatsState.rates)}
-              modeLabel={routedMinerMatch?.mode || minerRouteMode || "pool"}
+              stats={effectiveMinerMatch?.stats || (minerRouteMode === "solo" ? soloStatsState.stats : poolStatsState.stats) || stats}
+              rates={effectiveMinerMatch?.rates || (minerRouteMode === "solo" ? soloStatsState.rates : poolStatsState.rates)}
+              modeLabel={effectiveMinerMatch?.mode || minerRouteMode || "pool"}
               bookmarked={bookmarkedMiners.some((item) => (
                 item.address === displayMinerAddress(routedMiner || minerRoute || "")
-                && item.mode === (routedMinerMatch?.mode || minerRouteMode || "pool")
+                && item.mode === (effectiveMinerMatch?.mode || minerRouteMode || "pool")
               ))}
               onToggleBookmark={toggleBookmark}
               onBack={() => selectView(minerRouteMode === "solo" ? "solo-overview" : "pool-overview")}
