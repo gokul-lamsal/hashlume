@@ -1,6 +1,7 @@
 const DEFAULT_POOL_STATS_URL = "https://api.hashlume.xyz/pool/stats";
 const CACHE_MS = 5000;
 const UPSTREAM_TIMEOUT_MS = 4500;
+const ACTIVE_WORKER_WINDOW_SECS = 5 * 60;
 
 let cache = {
   at: 0,
@@ -88,6 +89,17 @@ function scoreMap(items = [], keyForItem) {
   return map;
 }
 
+function activeWorkers(workers = [], nowSecs = Math.floor(Date.now() / 1000)) {
+  const hasTimestamps = workers.some((worker) => Number(worker.last_share_at || 0) > 0);
+  if (!hasTimestamps) return workers;
+  const cutoff = nowSecs - ACTIVE_WORKER_WINDOW_SECS;
+  return workers.filter((worker) => Number(worker.last_share_at || 0) >= cutoff);
+}
+
+function activeMinerCount(workers = []) {
+  return new Set(workers.map((worker) => String(worker.address || "").toLowerCase()).filter(Boolean)).size;
+}
+
 function calculateRates(stats, now) {
   const hashesPerShare = Number(stats.hashes_per_share || stats.hashesPerShare || 0);
   const current = {
@@ -156,11 +168,13 @@ function publicWorker(worker, rates) {
 function publicStats(stats) {
   const rates = calculateRates(stats, Date.now());
   const poolHashrate = Number(stats.pool_hashrate || 0) || rates.pool;
+  const workers = activeWorkers(stats.workers || []);
   return {
     ...stats,
+    active_miners: stats.worker_activity_supported ? activeMinerCount(workers) : stats.active_miners,
     pool_hashrate: poolHashrate,
     miners: (stats.miners || []).map((miner) => publicMiner(miner, rates)),
-    workers: (stats.workers || []).map((worker) => publicWorker(worker, rates)),
+    workers: workers.map((worker) => publicWorker(worker, rates)),
   };
 }
 
@@ -186,7 +200,7 @@ function minerDetails(stats, address, rates) {
   if (!miner) return null;
   const canonical = String(miner.address || "").toLowerCase();
 
-  const workers = (stats.workers || []).filter((worker) => String(worker.address || "").toLowerCase() === canonical);
+  const workers = activeWorkers(stats.workers || []).filter((worker) => String(worker.address || "").toLowerCase() === canonical);
   const recent_payouts = (stats.recent_blocks || [])
     .map((block) => ({
       height: block.height,
@@ -205,7 +219,7 @@ function minerDetails(stats, address, rates) {
     recent_payouts,
     blocks_won: recent_payouts.length,
     total_earned: recent_payouts.reduce((sum, payout) => sum + Number(payout.value || 0), 0),
-    active_miners: stats.active_miners,
+    active_miners: stats.worker_activity_supported ? activeMinerCount(activeWorkers(stats.workers || [])) : stats.active_miners,
     block_reward: stats.block_reward,
     block_time_secs: stats.block_time_secs,
     hashes_per_share: stats.hashes_per_share,
@@ -245,7 +259,7 @@ export default async function handler(req, res) {
         network_height: stats.network_height,
         network_hashrate: stats.network_hashrate,
         pool_hashrate: Number(stats.pool_hashrate || 0) || rates.pool,
-        active_miners: stats.active_miners,
+        active_miners: stats.worker_activity_supported ? activeMinerCount(activeWorkers(stats.workers || [])) : stats.active_miners,
         total_blocks: stats.total_blocks,
         total_score: stats.total_score,
         block_reward: stats.block_reward,
@@ -260,7 +274,7 @@ export default async function handler(req, res) {
     if (resource === "miners") {
       return json(res, 200, {
         miners: (stats.miners || []).map((miner) => publicMiner(miner, rates)),
-        active_miners: stats.active_miners,
+        active_miners: stats.worker_activity_supported ? activeMinerCount(activeWorkers(stats.workers || [])) : stats.active_miners,
         total_score: stats.total_score,
       });
     }

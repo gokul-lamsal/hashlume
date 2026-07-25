@@ -1,6 +1,7 @@
 const DEFAULT_POOL_STATS_URL = "https://api.hashlume.xyz/pool/stats";
 const CACHE_MS = 5000;
 const UPSTREAM_TIMEOUT_MS = 4500;
+const ACTIVE_WORKER_WINDOW_SECS = 5 * 60;
 
 let cache = {
   at: 0,
@@ -56,6 +57,17 @@ function scoreMap(items = [], keyForItem) {
   const map = new Map();
   for (const item of items) map.set(keyForItem(item), Number(item.score || 0));
   return map;
+}
+
+function activeWorkers(workers = [], nowSecs = Math.floor(Date.now() / 1000)) {
+  const hasTimestamps = workers.some((worker) => Number(worker.last_share_at || 0) > 0);
+  if (!hasTimestamps) return workers;
+  const cutoff = nowSecs - ACTIVE_WORKER_WINDOW_SECS;
+  return workers.filter((worker) => Number(worker.last_share_at || 0) >= cutoff);
+}
+
+function activeMinerCount(workers = []) {
+  return new Set(workers.map((worker) => String(worker.address || "").toLowerCase()).filter(Boolean)).size;
 }
 
 function calculateRates(stats, now) {
@@ -141,7 +153,7 @@ export default async function handler(req, res) {
     if (!miner) return json(res, 404, { error: "Miner not found" });
 
     const canonical = String(miner.address || "").toLowerCase();
-    const workers = (stats.workers || []).filter((worker) => String(worker.address || "").toLowerCase() === canonical);
+    const workers = activeWorkers(stats.workers || []).filter((worker) => String(worker.address || "").toLowerCase() === canonical);
     const recentPayouts = (stats.recent_blocks || [])
       .map((block) => ({
         height: block.height,
@@ -160,7 +172,7 @@ export default async function handler(req, res) {
       recent_payouts: recentPayouts,
       blocks_won: recentPayouts.length,
       total_earned: recentPayouts.reduce((sum, payout) => sum + Number(payout.value || 0), 0),
-      active_miners: stats.active_miners,
+      active_miners: stats.worker_activity_supported ? activeMinerCount(activeWorkers(stats.workers || [])) : stats.active_miners,
       block_reward: stats.block_reward,
       block_time_secs: stats.block_time_secs,
       hashes_per_share: stats.hashes_per_share,

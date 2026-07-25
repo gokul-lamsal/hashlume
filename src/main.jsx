@@ -32,6 +32,7 @@ const STRATUM_URL = import.meta.env.VITE_STRATUM_URL || "stratum+tcp://midstate.
 const SOLO_STRATUM_URL = import.meta.env.VITE_SOLO_STRATUM_URL || "stratum+tcp://midstate.hashlume.xyz:4444";
 const POOL_ADDRESS = import.meta.env.VITE_POOL_ADDRESS || "48ce3e47b564f7d572f4a2305e466e454c77ea16276e4405eb06acc0487dcff0";
 const HASHRATE_WINDOW_MS = 60 * 1000;
+const ACTIVE_WORKER_WINDOW_SECS = 5 * 60;
 const TWO_256 = 1n << 256n;
 const BOOKMARKED_MINERS_KEY = "hashlume-bookmarked-miners";
 const MINER_RELEASE_TAG = "v0.3.0-cmp.6";
@@ -228,6 +229,8 @@ function expectedSharesForTarget(networkTargetHex, shareTargetHex) {
 }
 
 function poolHashrateFromStats(stats, sampledRate = 0) {
+  if (stats.worker_activity_supported && activeWorkers(stats.workers || []).length === 0) return 0;
+
   const direct = Number(stats.pool_hashrate || stats.poolHashrate || stats.hashrate || 0);
   if (Number.isFinite(direct) && direct > 0) return direct;
 
@@ -249,6 +252,19 @@ function poolDominance(poolHashrate, networkHashrate) {
   const network = Number(networkHashrate || 0);
   if (!Number.isFinite(pool) || !Number.isFinite(network) || pool <= 0 || network <= 0) return null;
   return (pool / network) * 100;
+}
+
+function activeWorkers(workers = [], nowSecs = Math.floor(Date.now() / 1000)) {
+  const hasTimestamps = workers.some((worker) => Number(worker.last_share_at || 0) > 0);
+  if (!hasTimestamps) return workers;
+  const cutoff = nowSecs - ACTIVE_WORKER_WINDOW_SECS;
+  return workers.filter((worker) => Number(worker.last_share_at || 0) >= cutoff);
+}
+
+function activeMinerCount(stats) {
+  const workers = activeWorkers(stats.workers || []);
+  if (!workers.length) return 0;
+  return new Set(workers.map((worker) => normalizeAddress(worker.address)).filter(Boolean)).size;
 }
 
 function minerRouteFromPath(pathname) {
@@ -800,6 +816,8 @@ function Overview({ title = "Pool Overview", modeLabel = "pool", stats, rates })
   const poolHashrate = poolHashrateFromStats(stats, rates.pool);
   const dominance = poolDominance(poolHashrate, stats.network_hashrate);
   const dominanceLabel = modeLabel === "solo" ? "solo dominance" : "pool dominance";
+  const visibleWorkers = activeWorkers(stats.workers || []);
+  const activeMiners = stats.worker_activity_supported ? activeMinerCount(stats) : Number(stats.active_miners || 0);
   return (
     <>
       <Panel title={title} icon={modeLabel === "solo" ? Pickaxe : LayoutDashboard}>
@@ -818,7 +836,7 @@ function Overview({ title = "Pool Overview", modeLabel = "pool", stats, rates })
           tone="green"
         />
         <MetricCard icon={Activity} label="Network Hashrate" value={formatHashrate(stats.network_hashrate)} hint={`height ${formatNumber(stats.network_height)}`} />
-        <MetricCard icon={Users} label="Active Miners" value={formatNumber(stats.active_miners)} hint={`${formatNumber(stats.workers?.length || 0)} workers visible`} tone="amber" />
+        <MetricCard icon={Users} label="Active Miners" value={formatNumber(activeMiners)} hint={`${formatNumber(visibleWorkers.length)} workers visible`} tone="amber" />
         <MetricCard icon={Blocks} label="Total Pool Blocks" value={formatNumber(stats.total_blocks)} hint="all-time accepted pool blocks" tone="green" />
         <MetricCard icon={Wallet} label="Block Reward" value={formatMds(stats.block_reward)} hint={`${formatNumber(stats.block_reward)} MDS · ${formatNumber(stats.pool_fee_percent, 2)}% fee`} />
         <MetricCard icon={Blocks} label="Current Effort" value={`${formatNumber(effort.percent, effort.percent < 10 ? 2 : 1)}%`} hint={`${formatNumber(stats.total_score)} of ${formatNumber(effort.expectedShares)} shares`} tone="amber" />
@@ -925,7 +943,6 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
   const efficiency = total ? (accepted / total) * 100 : 100;
   const weight = Number(stats.total_score) ? (Number(miner.score || 0) / Number(stats.total_score)) * 100 : 0;
   const liveHashrate = Number(rates.miners.get(normalizeAddress(miner.address)) || 0);
-  const feeMultiplier = Math.max(0, 1 - Number(stats.pool_fee_percent || 0) / 100);
   const recentBlocks = stats.recent_blocks || [];
   const recentPayouts = (miner.recent_payouts || recentBlocks
     .map((block) => ({
@@ -947,23 +964,14 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
       && blockBelongsToMiner(block, miner.address)
   )).length;
   const recentBlocksCount = Number(miner.recent_blocks_count ?? recentBlocks.length);
-  const estimatedDaily = Number(stats.network_hashrate) > 0 && liveHashrate > 0
-    ? (liveHashrate / Number(stats.network_hashrate))
-      * Number(stats.block_reward || 0)
-      * (86400 / Math.max(1, Number(stats.block_time_secs || 60)))
-      * feeMultiplier
-    : 0;
-  const activeWorkerCutoff = Math.floor(Date.now() / 1000) - 600;
   const workerBlockCount = (workerName) => recentBlocks.filter((block) => {
     const blockWorker = String(block.worker || "").toLowerCase();
     if (blockWorker !== String(workerName || "").toLowerCase()) return false;
     const blockMiner = String(block.miner || block.miner_address || block.address || "").toLowerCase();
     return !blockMiner || blockMiner === miner.address.toLowerCase();
   }).length;
-  const hasWorkerActivityTimestamps = (stats.workers || []).some((worker) => Number(worker.last_share_at || 0) > 0);
-  const workers = (stats.workers || [])
+  const workers = activeWorkers(stats.workers || [])
     .filter((worker) => worker.address.toLowerCase() === miner.address.toLowerCase())
-    .filter((worker) => !hasWorkerActivityTimestamps || Number(worker.last_share_at || 0) >= activeWorkerCutoff)
     .map((worker) => ({
       ...worker,
       blocks_found: Number(worker.blocks_found ?? workerBlockCount(worker.worker)),
@@ -980,7 +988,6 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
         <MetricCard icon={CheckCircle2} label="Active Shares" value={formatNumber(miner.score)} hint={`${formatNumber(weight, 2)}% of current block`} />
         <MetricCard icon={Blocks} label="Blocks Last Hour" value={formatNumber(blocksLastHour)} hint="found in the last 60 minutes" />
         <MetricCard icon={Wallet} label="Total Earned" value={formatGmds(payoutSummary.totalEarned)} hint={`across last ${formatNumber(recentBlocksCount)} blocks`} />
-        <MetricCard icon={Gauge} label="Est. Coins / Day" value={liveHashrate > 0 ? formatMds(estimatedDaily) : <InlineSkeleton label="Sampling" />} hint="at current hashrate" tone="green" />
         <MetricCard icon={ShieldCheck} label="Share Efficiency" value={`${formatNumber(efficiency, 1)}%`} hint={`${formatNumber(accepted)} accepted / ${formatNumber(rejected)} rejected`} tone="amber" />
       </section>
       <Panel title="Worker Breakdown" icon={Pickaxe}>
@@ -1003,7 +1010,7 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
                   </tr>
                 );
               })}
-              {!workers.length && <EmptyRow cols={3} text="No workers with shares in the last 10 minutes." />}
+              {!workers.length && <EmptyRow cols={3} text="No workers with shares in the last 5 minutes." />}
             </tbody>
           </table>
         </div>

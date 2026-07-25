@@ -1,6 +1,7 @@
 const DEFAULT_SOLO_STATS_URL = "http://127.0.0.1:8082/pool/stats";
 const CACHE_MS = 5000;
 const UPSTREAM_TIMEOUT_MS = 4500;
+const ACTIVE_WORKER_WINDOW_SECS = 5 * 60;
 
 let cache = {
   at: 0,
@@ -58,12 +59,26 @@ function publicWorker(worker) {
   };
 }
 
+function activeWorkers(workers = [], nowSecs = Math.floor(Date.now() / 1000)) {
+  const hasTimestamps = workers.some((worker) => Number(worker.last_share_at || 0) > 0);
+  if (!hasTimestamps) return workers;
+  const cutoff = nowSecs - ACTIVE_WORKER_WINDOW_SECS;
+  return workers.filter((worker) => Number(worker.last_share_at || 0) >= cutoff);
+}
+
+function activeMinerCount(workers = []) {
+  return new Set(workers.map((worker) => String(worker.address || "").toLowerCase()).filter(Boolean)).size;
+}
+
 function publicStats(stats) {
+  const workers = activeWorkers(stats.workers || []);
   return {
     ...stats,
     mode: "solo",
+    active_miners: stats.worker_activity_supported ? activeMinerCount(workers) : stats.active_miners,
+    pool_hashrate: workers.length ? Number(stats.pool_hashrate || stats.hashrate || 0) : 0,
     miners: (stats.miners || []).map(publicMiner),
-    workers: (stats.workers || []).map(publicWorker),
+    workers: workers.map(publicWorker),
     recent_blocks: (stats.recent_blocks || []).map((block) => ({ ...block, mode: "solo" })),
   };
 }

@@ -1,6 +1,7 @@
 const DEFAULT_POOL_STATS_URL = "https://api.hashlume.xyz/pool/stats";
 const CACHE_MS = 5000;
 const UPSTREAM_TIMEOUT_MS = 4500;
+const ACTIVE_WORKER_WINDOW_SECS = 5 * 60;
 
 let cache = {
   at: 0,
@@ -51,6 +52,17 @@ function scoreMap(items = [], keyForItem) {
     map.set(keyForItem(item), Number(item.score || 0));
   }
   return map;
+}
+
+function activeWorkers(workers = [], nowSecs = Math.floor(Date.now() / 1000)) {
+  const hasTimestamps = workers.some((worker) => Number(worker.last_share_at || 0) > 0);
+  if (!hasTimestamps) return workers;
+  const cutoff = nowSecs - ACTIVE_WORKER_WINDOW_SECS;
+  return workers.filter((worker) => Number(worker.last_share_at || 0) >= cutoff);
+}
+
+function activeMinerCount(workers = []) {
+  return new Set(workers.map((worker) => String(worker.address || "").toLowerCase()).filter(Boolean)).size;
 }
 
 function calculateRates(stats, now) {
@@ -121,11 +133,13 @@ function publicWorker(worker, rates) {
 function publicStats(stats) {
   const rates = calculateRates(stats, Date.now());
   const poolHashrate = Number(stats.pool_hashrate || 0) || rates.pool;
+  const workers = activeWorkers(stats.workers || []);
   return {
     ...stats,
+    active_miners: stats.worker_activity_supported ? activeMinerCount(workers) : stats.active_miners,
     pool_hashrate: poolHashrate,
     miners: (stats.miners || []).map((miner) => publicMiner(miner, rates)),
-    workers: (stats.workers || []).map((worker) => publicWorker(worker, rates)),
+    workers: workers.map((worker) => publicWorker(worker, rates)),
   };
 }
 
