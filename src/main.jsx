@@ -10,6 +10,7 @@ import {
   Download,
   Gauge,
   LayoutDashboard,
+  Megaphone,
   Menu,
   Moon,
   Pickaxe,
@@ -35,7 +36,7 @@ const HASHRATE_WINDOW_MS = 60 * 1000;
 const ACTIVE_WORKER_WINDOW_SECS = 5 * 60;
 const TWO_256 = 1n << 256n;
 const BOOKMARKED_MINERS_KEY = "hashlume-bookmarked-miners";
-const MINER_RELEASE_TAG = "v0.3.0-cmp.6";
+const MINER_RELEASE_TAG = "v0.3.0-cmp.9";
 const MINER_DOWNLOADS = [
   {
     id: "linux",
@@ -52,7 +53,7 @@ const MINER_OPTIONS = [
   {
     flag: "-o, --pool",
     value: "Pool :3333 / Solo :4444",
-    description: "Selected Stratum endpoint. Pool is shared-score PPLNS; Solo pays the finder minus pool fee.",
+    description: "Selected Stratum endpoint. Pool pays by current block share weight; Solo pays the finder minus pool fee.",
   },
   {
     flag: "-a, --address",
@@ -65,39 +66,9 @@ const MINER_OPTIONS = [
     description: "Name shown for this rig.",
   },
   {
-    flag: "--blocks",
-    value: "0",
-    description: "Automatic CUDA grid sizing. Use a positive value only for benchmarking.",
-  },
-  {
-    flag: "--threads",
-    value: "128",
-    description: "CUDA threads per block. Keep this a multiple of 32.",
-  },
-  {
-    flag: "--chains-per-thread",
-    value: "0",
-    description: "Automatic nonce-chain selection. Set 1 or 2 only when benchmarking.",
-  },
-  {
-    flag: "--batch",
-    value: "0",
-    description: "Auto-tunes batch size for the GPU. Use 0 for normal mining; set a fixed value only for testing.",
-  },
-  {
-    flag: "--max-submit-per-batch",
-    value: "2",
-    description: "Ordinary shares submitted from each completed batch. Block candidates always submit.",
-  },
-  {
-    flag: "--max-outstanding-shares",
-    value: "32",
-    description: "Maximum submitted shares waiting for pool responses.",
-  },
-  {
-    flag: "--response-timeout-secs",
-    value: "120",
-    description: "Reconnect when a submitted share has no response within this time. Set 0 to disable.",
+    flag: "Auto tuning",
+    value: MINER_RELEASE_TAG,
+    description: "The current miner chooses GPU batch settings automatically and reads the pool share target.",
   },
   {
     flag: "--protocol-debug",
@@ -811,6 +782,20 @@ function StatusPill({ status, stale }) {
   );
 }
 
+function PoolAnnouncement() {
+  return (
+    <section className="pool-announcement" aria-label="Pool announcement">
+      <div className="pool-announcement-icon">
+        <Megaphone size={18} />
+      </div>
+      <div>
+        <strong>Install the new miner</strong>
+        <p>Older miner shares may be rejected often. Update to {MINER_RELEASE_TAG} before mining on the pool.</p>
+      </div>
+    </section>
+  );
+}
+
 function Overview({ title = "Pool Overview", modeLabel = "pool", stats, rates }) {
   const effort = currentEffort(stats);
   const poolHashrate = poolHashrateFromStats(stats, rates.pool);
@@ -827,6 +812,7 @@ function Overview({ title = "Pool Overview", modeLabel = "pool", stats, rates })
           <div><dt>Accepted blocks</dt><dd>{formatNumber(stats.total_blocks)}</dd></div>
         </dl>
       </Panel>
+      {modeLabel === "pool" && <PoolAnnouncement />}
       <section className="metric-grid">
         <MetricCard
           icon={Gauge}
@@ -928,6 +914,7 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
         <div className="miner-detail-head">
           <code className="long-code">{displayMinerAddress(address) || "No miner address provided"}</code>
         </div>
+        {modeLabel === "pool" && <PoolAnnouncement />}
         <Notice
           tone="danger"
           title="Miner not found"
@@ -983,6 +970,7 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
       <Panel title={`Miner Details (${modeLabel})`} icon={Users} action={<div className="panel-actions">{bookmarkAction}<button className="secondary-button" onClick={onBack}>Back</button></div>}>
         <code className="long-code">{displayMinerAddress(miner)}</code>
       </Panel>
+      {modeLabel === "pool" && <PoolAnnouncement />}
       <section className="metric-grid">
         <MetricCard icon={Gauge} label="Live Hashrate" value={formatLiveHashrate(liveHashrate)} hint="60s rolling share estimate" tone="green" />
         <MetricCard
@@ -1070,11 +1058,21 @@ function Connect() {
   -o ${mode.endpoint} \`
   -a ${payoutAddress} \`
   -w ${workerName}`;
+  const linuxInstallCommand = `rm -rf midstate-native-cuda-miner-linux-x86_64-cuda12 midstate-native-cuda-miner-linux-x86_64-cuda12.tar.gz
+wget -O midstate-native-cuda-miner-linux-x86_64-cuda12.tar.gz ${MINER_DOWNLOADS[0].href}
+tar -xzf midstate-native-cuda-miner-linux-x86_64-cuda12.tar.gz
+cd midstate-native-cuda-miner-linux-x86_64-cuda12
+chmod +x ./midstate-native-cuda-miner`;
+  const windowsInstallCommand = `Invoke-WebRequest -Uri "${MINER_DOWNLOADS[1].href}" -OutFile "midstate-native-cuda-miner-windows-x86_64-cuda12.zip"
+Expand-Archive -Force "midstate-native-cuda-miner-windows-x86_64-cuda12.zip" ".\\midstate-native-cuda-miner-windows-x86_64-cuda12"
+cd .\\midstate-native-cuda-miner-windows-x86_64-cuda12`;
   const command = platform === "windows" ? windowsCommand : linuxCommand;
+  const installCommand = platform === "windows" ? windowsInstallCommand : linuxInstallCommand;
 
   return (
     <div className="stack">
       <Panel title="Connect Miner" icon={Terminal} action={<CopyButton value={command} />}>
+        <PoolAnnouncement />
         <div className="platform-picker" role="tablist" aria-label="Mining mode">
           {MINING_MODES.map((item) => (
             <button
@@ -1103,7 +1101,7 @@ function Connect() {
         </div>
         <a className="download-button" href={download.href} rel="noreferrer" target="_blank">
           <Download size={16} />
-          <span>Download for {download.label}</span>
+          <span>Download miner {MINER_RELEASE_TAG} for {download.label}</span>
         </a>
         <div className="connection-fields">
           <label>
@@ -1126,7 +1124,20 @@ function Connect() {
             <span>{mode.description}</span>
           </div>
         </div>
-        <pre className="command-block">{command}</pre>
+        <div className="command-section">
+          <div className="command-section-head">
+            <strong>Install</strong>
+            <CopyButton value={installCommand} />
+          </div>
+          <pre className="command-block">{installCommand}</pre>
+        </div>
+        <div className="command-section">
+          <div className="command-section-head">
+            <strong>Run</strong>
+            <CopyButton value={command} />
+          </div>
+          <pre className="command-block">{command}</pre>
+        </div>
       </Panel>
       <Panel title="Miner Settings" icon={Gauge}>
         <div className="option-list">
