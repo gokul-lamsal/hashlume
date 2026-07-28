@@ -32,7 +32,7 @@ import "./styles.css";
 
 const DEFAULT_STATS_URL = import.meta.env.VITE_POOL_STATS_URL || "/api/stats";
 const SOLO_STATS_URL = import.meta.env.VITE_SOLO_STATS_URL || "/api/solo/stats";
-const HASHDRAW_API_URL = import.meta.env.VITE_HASHDRAW_API_URL || "http://127.0.0.1:8090/api/hashdraw";
+const HASHDRAW_API_URL = import.meta.env.VITE_HASHDRAW_API_URL || "https://hashdraw-api.hashlume.xyz:30499/api/hashdraw";
 const STRATUM_URL = import.meta.env.VITE_STRATUM_URL || "stratum+tcp://midstate.hashlume.xyz:3333";
 const SOLO_STRATUM_URL = import.meta.env.VITE_SOLO_STRATUM_URL || "stratum+tcp://midstate.hashlume.xyz:4444";
 const POOL_ADDRESS = import.meta.env.VITE_POOL_ADDRESS || "48ce3e47b564f7d572f4a2305e466e454c77ea16276e4405eb06acc0487dcff0";
@@ -712,7 +712,7 @@ function App() {
           {searchError && <Notice tone="danger" title="Search error" body={searchError} />}
           {showOverviewApiError && <Notice tone="danger" title="API error" body={`${error}. Local dev uses a Vite proxy; deployed apps may need a rewrite if CORS is blocked.`} />}
           {showMinerApiError && <Notice tone="danger" title={`${minerRouteMode === "solo" ? "Solo" : "Pool"} API error`} body={`${minerStatsState.error}. Could not load ${minerRouteMode === "solo" ? "solo" : "pool"} stats for this miner.`} />}
-          {!stats && status !== "error" && <Skeleton />}
+          {!stats && status !== "error" && view !== "hashdraw" && <Skeleton />}
           {poolStatsState.stats && view === "pool-overview" && <Overview title="Pool Overview" modeLabel="pool" stats={poolStatsState.stats} rates={poolStatsState.rates} />}
           {soloStatsState.stats && view === "solo-overview" && <Overview title="Solo Overview" modeLabel="solo" stats={soloStatsState.stats} rates={soloStatsState.rates} />}
           {view === "solo-overview" && !soloStatsState.stats && soloStatsState.status === "error" && <Notice tone="danger" title="Solo API error" body={`${soloStatsState.error}. Check VITE_SOLO_STATS_URL or /api/solo/stats proxy.`} />}
@@ -1159,7 +1159,7 @@ function Hashdraw() {
   const openedBlock = Number(liveRound?.start_block || HASHDRAW_ROUND.futureBlockHeight);
   const statusLabel = isRoundPending ? "Opening soon" : (isRoundOpen ? "Open" : (isRoundSettling ? "Payout" : (isRoundConsolidating ? "Optimizing" : (isRoundCooldown ? "Cooldown" : "Opening"))));
   const statusValue = isRoundPending
-    ? (openingBlock > 0 ? `Starts at #${formatNumber(openingBlock)}` : "Waiting")
+    ? (openingBlock > 0 ? `After #${formatNumber(openingBlock)}` : "Waiting")
     : (isRoundOpen ? `Since #${formatNumber(openedBlock)}` : (isRoundSettling ? "Pending" : (isRoundConsolidating ? "Wallet cleanup" : (openingBlock > 0 ? `Block #${formatNumber(openingBlock)}` : "Block n/a"))));
   const statusHint = liveRound
     ? (isRoundPending ? `round #${formatNumber(liveRound.id)}` : (isRoundSettling ? "waiting for payout tx" : (isRoundConsolidating ? "reducing wallet fragments" : (isRoundEnded ? `round #${formatNumber(liveRound.id)} ended` : `${formatNumber(pendingRolls)} pending rolls`))))
@@ -1191,6 +1191,9 @@ function Hashdraw() {
         seedCommitment: round.settlement.seed_commitment,
         anchorBlock: round.settlement.anchor_block,
         anchorBlockHash: round.settlement.anchor_block_hash,
+        payoutMds: round.settlement.payout_mds,
+        carryMds: round.settlement.carry_mds,
+        devMds: round.settlement.dev_mds,
       }))
     : HASHDRAW_ROUND_HISTORY;
   const activeHistoryRound = roundHistory[historyIndex] || roundHistory[0] || null;
@@ -1333,12 +1336,26 @@ function Hashdraw() {
             <p>Open Participate, enter your payout address, then send gMDS to the deposit address shown for you. Keep that deposit address; it stays tied to your payout wallet.</p>
           </details>
           <details>
-            <summary>How are rolls counted?</summary>
-            <p>All outputs from the same deposit are grouped together, then divided by the minimum roll size. Extra dust below one full roll stays in the pool.</p>
+            <summary>How is the seed commitment made?</summary>
+            <p>
+              At round creation, Hashdraw requests 32 bytes (256 bits) from the server operating system's secure entropy source through a cryptographically secure random generator. Hashdraw publishes only its BLAKE3 hash:
+              <br />
+              <code>seed_commitment = BLAKE3(secret_seed)</code>
+              <br />
+              The secret seed stays hidden until the result is resolved. The future anchor block hash is mixed into each roll later, so anyone can hash the revealed seed and confirm the commitment, then recompute the rolls using the public anchor block.
+            </p>
           </details>
           <details>
             <summary>How is the winning roll made?</summary>
-            <p>Each roll hashes the secret seed, result block hash, round id, grouped deposit ids, payout address, and roll index. The first 8 bytes are taken modulo the odds. A value of 0 wins.</p>
+            <p>
+              For each roll, Hashdraw computes:
+              <br />
+              <code>roll_hash = BLAKE3(secret_seed || anchor_block_hash || round_id || deposit_group || coin_ids || payout_address || roll_index)</code>
+              <br />
+              <code>roll_value = little_endian(first 8 bytes of roll_hash) % win_odds</code>
+              <br />
+              The roll wins only when <code>roll_value = 0</code>. For example, <code>win_odds = 1000</code> gives each roll a 1 in 1000 chance.
+            </p>
           </details>
           <details>
             <summary>How can I verify fairness?</summary>
@@ -1347,18 +1364,6 @@ function Hashdraw() {
           <details>
             <summary>When should I not deposit?</summary>
             <p>Do not deposit while a winner is decided, payout is pending, wallet cleanup is running, or the round is not open. The page pauses participation during those states.</p>
-          </details>
-          <details>
-            <summary>Is Hashdraw beta?</summary>
-            <p>Yes. Hashdraw is still beta software. Participate only with funds you are willing to risk while the system is being tested and improved.</p>
-          </details>
-          <details>
-            <summary>When is payout final?</summary>
-            <p>A commit is not final. Hashdraw waits for the reveal/transfer to complete before starting cooldown for the next round.</p>
-          </details>
-          <details>
-            <summary>Why does wallet cleanup happen?</summary>
-            <p>After payout, leftover coins can be split into many UTXOs. Cleanup reduces fragments before the next round so later payouts stay smoother.</p>
           </details>
         </div>
       </Panel>
@@ -1395,6 +1400,9 @@ function Hashdraw() {
               </div>
               <dl>
                 <div><dt>Winner</dt><dd>{shortHash(activeHistoryRound.winnerAddress, 12, 8)}</dd></div>
+                <div><dt>Winner payout</dt><dd>{formatGmds(activeHistoryRound.payoutMds)}</dd></div>
+                <div><dt>Next-round pool</dt><dd>{formatGmds(activeHistoryRound.carryMds)}</dd></div>
+                <div><dt>Dev / pool</dt><dd>{formatGmds(activeHistoryRound.devMds)}</dd></div>
                 <div><dt>Payout tx</dt><dd>{activeHistoryRound.payoutPending ? "pending" : shortHash(activeHistoryRound.payoutTx, 12, 8)}</dd></div>
                 <div><dt>Revealed seed hash</dt><dd>{shortHash(activeHistoryRound.revealedSeedHash, 12, 8)}</dd></div>
               </dl>
@@ -1487,7 +1495,7 @@ function HashdrawRollLookupModal({ onClose, initialAddress = "", autoRun = false
                     <th>Deposit</th>
                     <th>Rolls</th>
                     <th>Result block</th>
-                    <th>Progress</th>
+                    <th>Confirmations</th>
                     <th>Result</th>
                   </tr>
                 </thead>
@@ -1500,7 +1508,7 @@ function HashdrawRollLookupModal({ onClose, initialAddress = "", autoRun = false
                       <td>{round.anchor_block ? `#${formatNumber(round.anchor_block)}` : "n/a"}</td>
                       <td>
                         {Number(round.pending_rolls || 0) > 0
-                          ? `${formatNumber(Math.min(Number(round.progress_blocks ?? round.confirmations ?? 0), Number(round.progress_total_blocks || 6)))}/${formatNumber(Number(round.progress_total_blocks || 6))}`
+                          ? `${formatNumber(Math.min(Number(round.progress_blocks || 0), Number(round.progress_total_blocks || 6)))}/${formatNumber(Number(round.progress_total_blocks || 6))}`
                           : "Done"}
                       </td>
                       <td>
@@ -1604,6 +1612,31 @@ function HashdrawParticipateModal({ onClose, initialEntry, rollSizeLabel = "Mini
 
 function HashdrawRoundModal({ round, onClose }) {
   const payoutLabel = round.payoutPending ? "pending" : round.payoutTx;
+  const [verification, setVerification] = useState(null);
+  const [verificationStatus, setVerificationStatus] = useState("idle");
+  const [verificationError, setVerificationError] = useState("");
+
+  async function verifyFairness() {
+    setVerificationStatus("loading");
+    setVerificationError("");
+    try {
+      const response = await fetch(`${HASHDRAW_API_URL}/verify/${round.id}`, { cache: "no-store" });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.error || `Verification failed (HTTP ${response.status})`);
+      setVerification(data);
+      setVerificationStatus("done");
+    } catch (error) {
+      setVerification(null);
+      setVerificationError(error.message || "Could not verify this round.");
+      setVerificationStatus("error");
+    }
+  }
+
+  const verificationPassed = verification
+    && verification.commitment_matches
+    && verification.winning_roll_matches
+    && verification.winner_matches;
+
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <section className="confirm-modal" role="dialog" aria-modal="true" aria-label={`Hashdraw round ${round.id} confirmation`} onClick={(event) => event.stopPropagation()}>
@@ -1619,10 +1652,13 @@ function HashdrawRoundModal({ round, onClose }) {
         <dl className="confirm-list">
           <div><dt>Winning roll</dt><dd>{formatNumber(round.winningRoll)}</dd></div>
           <div><dt>Winner</dt><dd><code>{round.winnerAddress}</code></dd></div>
+          <div><dt>Winner payout</dt><dd>{formatGmds(round.payoutMds)}</dd></div>
+          <div><dt>Next-round pool</dt><dd>{formatGmds(round.carryMds)}</dd></div>
+          <div><dt>Dev / pool</dt><dd>{formatGmds(round.devMds)}</dd></div>
           <div><dt>Payout tx</dt><dd><code>{payoutLabel}</code></dd></div>
           <div><dt>Revealed seed hash</dt><dd><code>{round.revealedSeedHash}</code></dd></div>
           <div><dt>Seed commitment</dt><dd><code>{round.seedCommitment}</code></dd></div>
-          <div><dt>Winning anchor</dt><dd>#{formatNumber(round.anchorBlock)}</dd></div>
+          <div><dt>Winning block</dt><dd>#{formatNumber(round.anchorBlock)}</dd></div>
           <div><dt>Anchor hash</dt><dd><code>{round.anchorBlockHash}</code></dd></div>
         </dl>
         <ol className="verify-steps">
@@ -1630,6 +1666,24 @@ function HashdrawRoundModal({ round, onClose }) {
           <li>Use the anchor block hash and round number to recompute the draw hash.</li>
           <li>Apply modulo total rolls and match the winning roll to the deposit list.</li>
         </ol>
+        <button className="secondary-button verify-action" type="button" onClick={verifyFairness} disabled={verificationStatus === "loading"}>
+          <ShieldCheck size={16} />
+          <span>{verificationStatus === "loading" ? "Verifying..." : "Verify fairness"}</span>
+        </button>
+        {verificationStatus === "error" && <p className="verify-error">{verificationError}</p>}
+        {verification && (
+          <div className={`verify-result ${verificationPassed ? "passed" : "failed"}`}>
+            <strong>{verificationPassed ? "Verification passed" : "Verification failed"}</strong>
+            <dl className="confirm-list">
+              <div><dt>Seed commitment</dt><dd>{verification.commitment_matches ? "Match" : "Mismatch"}</dd></div>
+              <div><dt>Winning roll</dt><dd>{formatNumber(verification.recomputed_winning_roll)} / {formatNumber(verification.winning_roll)}</dd></div>
+              <div><dt>Winner address</dt><dd><code>{verification.winner_address || "n/a"}</code><br />{verification.winner_matches ? "Match" : "Mismatch"}</dd></div>
+              <div><dt>Deposits checked</dt><dd>{formatNumber(verification.deposits_checked)}</dd></div>
+              <div><dt>Revealed seed</dt><dd><code>{verification.revealed_seed}</code></dd></div>
+              <div><dt>Block hash</dt><dd><code>{verification.anchor_block_hash}</code></dd></div>
+            </dl>
+          </div>
+        )}
       </section>
     </div>
   );
