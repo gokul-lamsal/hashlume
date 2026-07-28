@@ -1,5 +1,6 @@
 node_modules
 dist
 screenshots
+secrets
 .env.local
 .env.*.local

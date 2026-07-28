@@ -9,7 +9,9 @@ import {
   Copy,
   Download,
   Gauge,
+  Gem,
   LayoutDashboard,
+  Megaphone,
   Menu,
   Moon,
   Pickaxe,
@@ -17,9 +19,11 @@ import {
   Search,
   Server,
   ShieldCheck,
+  Timer,
   Star,
   Sun,
   Terminal,
+  Trophy,
   Users,
   Wallet,
   X,
@@ -28,14 +32,17 @@ import "./styles.css";
 
 const DEFAULT_STATS_URL = import.meta.env.VITE_POOL_STATS_URL || "/api/stats";
 const SOLO_STATS_URL = import.meta.env.VITE_SOLO_STATS_URL || "/api/solo/stats";
+const HASHDRAW_API_URL = import.meta.env.VITE_HASHDRAW_API_URL || "http://127.0.0.1:8090/api/hashdraw";
 const STRATUM_URL = import.meta.env.VITE_STRATUM_URL || "stratum+tcp://midstate.hashlume.xyz:3333";
 const SOLO_STRATUM_URL = import.meta.env.VITE_SOLO_STRATUM_URL || "stratum+tcp://midstate.hashlume.xyz:4444";
 const POOL_ADDRESS = import.meta.env.VITE_POOL_ADDRESS || "48ce3e47b564f7d572f4a2305e466e454c77ea16276e4405eb06acc0487dcff0";
+const HASHDRAW_ADDRESS = import.meta.env.VITE_HASHDRAW_ADDRESS || "7d7c992eaa9894e20b4633a037d1a8e5ffcc734d58046b5837aa00d5c0ee02f01202385f";
 const HASHRATE_WINDOW_MS = 60 * 1000;
 const ACTIVE_WORKER_WINDOW_SECS = 5 * 60;
 const TWO_256 = 1n << 256n;
 const BOOKMARKED_MINERS_KEY = "hashlume-bookmarked-miners";
-const MINER_RELEASE_TAG = "v0.3.0-cmp.6";
+const HASHDRAW_ENTRY_KEY = "hashlume-hashdraw-entry";
+const MINER_RELEASE_TAG = "v0.3.0-cmp.9";
 const MINER_DOWNLOADS = [
   {
     id: "linux",
@@ -52,7 +59,7 @@ const MINER_OPTIONS = [
   {
     flag: "-o, --pool",
     value: "Pool :3333 / Solo :4444",
-    description: "Selected Stratum endpoint. Pool is shared-score PPLNS; Solo pays the finder minus pool fee.",
+    description: "Selected Stratum endpoint. Pool pays by current block share weight; Solo pays the finder minus pool fee.",
   },
   {
     flag: "-a, --address",
@@ -65,39 +72,9 @@ const MINER_OPTIONS = [
     description: "Name shown for this rig.",
   },
   {
-    flag: "--blocks",
-    value: "0",
-    description: "Automatic CUDA grid sizing. Use a positive value only for benchmarking.",
-  },
-  {
-    flag: "--threads",
-    value: "128",
-    description: "CUDA threads per block. Keep this a multiple of 32.",
-  },
-  {
-    flag: "--chains-per-thread",
-    value: "0",
-    description: "Automatic nonce-chain selection. Set 1 or 2 only when benchmarking.",
-  },
-  {
-    flag: "--batch",
-    value: "0",
-    description: "Auto-tunes batch size for the GPU. Use 0 for normal mining; set a fixed value only for testing.",
-  },
-  {
-    flag: "--max-submit-per-batch",
-    value: "2",
-    description: "Ordinary shares submitted from each completed batch. Block candidates always submit.",
-  },
-  {
-    flag: "--max-outstanding-shares",
-    value: "32",
-    description: "Maximum submitted shares waiting for pool responses.",
-  },
-  {
-    flag: "--response-timeout-secs",
-    value: "120",
-    description: "Reconnect when a submitted share has no response within this time. Set 0 to disable.",
+    flag: "Auto tuning",
+    value: MINER_RELEASE_TAG,
+    description: "The current miner chooses GPU batch settings automatically and reads the pool share target.",
   },
   {
     flag: "--protocol-debug",
@@ -121,10 +98,19 @@ const MINING_MODES = [
     description: "The miner who finds the block receives the block reward minus pool fee.",
   },
 ];
+const HASHDRAW_MDS_PER_GMDS = 1024 ** 3;
+const HASHDRAW_ROUND = {
+  id: 0,
+  seedCommitment: "",
+  futureBlockHeight: 0,
+  participants: [],
+};
+const HASHDRAW_ROUND_HISTORY = [];
 
 const navItems = [
   { id: "pool-overview", label: "Pool Overview", icon: LayoutDashboard },
   { id: "solo-overview", label: "Solo Overview", icon: Pickaxe },
+  { id: "hashdraw", label: "Hashdraw", icon: Gem },
   { id: "blocks", label: "Blocks", icon: Blocks },
   { id: "connect", label: "Connect", icon: Terminal },
 ];
@@ -182,6 +168,19 @@ function formatGmds(value) {
   const scaled = n / 1024 ** 3;
   const digits = Number.isInteger(scaled) ? 0 : scaled >= 100 ? 0 : scaled >= 10 ? 2 : 3;
   return `${Number(scaled.toFixed(digits))} gMDS`;
+}
+
+function formatGmdsDecimal(value, digits = 2) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "n/a";
+  return `${formatNumber(n, digits)} gMDS`;
+}
+
+function formatDuration(ms) {
+  const seconds = Math.max(0, Math.ceil(Number(ms || 0) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return minutes > 0 ? `${minutes}m ${rest}s` : `${rest}s`;
 }
 
 function formatAge(timestamp) {
@@ -273,6 +272,12 @@ function minerRouteFromPath(pathname) {
 
   const legacyMatch = pathname.match(/^\/miner\/([a-f0-9]{64,72})\/?$/i);
   return legacyMatch ? { mode: "", address: legacyMatch[1].toLowerCase() } : { mode: "", address: "" };
+}
+
+function viewFromPath(pathname) {
+  const normalized = pathname.replace(/\/+$/, "") || "/";
+  if (normalized === "/hashdraw") return "hashdraw";
+  return "pool-overview";
 }
 
 function normalizeAddress(value = "") {
@@ -527,7 +532,7 @@ function App() {
   const initialMinerRoute = minerRouteFromPath(window.location.pathname);
   const [minerRoute, setMinerRoute] = useState(() => initialMinerRoute.address);
   const [minerRouteMode, setMinerRouteMode] = useState(() => initialMinerRoute.mode);
-  const [view, setView] = useState(() => (initialMinerRoute.address ? "miner" : "pool-overview"));
+  const [view, setView] = useState(() => (initialMinerRoute.address ? "miner" : viewFromPath(window.location.pathname)));
   const [query, setQuery] = useState("");
   const [searchError, setSearchError] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
@@ -589,14 +594,15 @@ function App() {
       const route = minerRouteFromPath(window.location.pathname);
       setMinerRoute(route.address);
       setMinerRouteMode(route.mode);
-      setView(route.address ? "miner" : "pool-overview");
+      setView(route.address ? "miner" : viewFromPath(window.location.pathname));
     }
     window.addEventListener("popstate", syncRoute);
     return () => window.removeEventListener("popstate", syncRoute);
   }, []);
 
   function selectView(nextView) {
-    if (window.location.pathname !== "/") window.history.pushState({}, "", "/");
+    const nextPath = nextView === "hashdraw" ? "/hashdraw" : "/";
+    if (window.location.pathname !== nextPath) window.history.pushState({}, "", nextPath);
     setMinerRoute("");
     setMinerRouteMode("");
     setSearchError("");
@@ -710,6 +716,7 @@ function App() {
           {poolStatsState.stats && view === "pool-overview" && <Overview title="Pool Overview" modeLabel="pool" stats={poolStatsState.stats} rates={poolStatsState.rates} />}
           {soloStatsState.stats && view === "solo-overview" && <Overview title="Solo Overview" modeLabel="solo" stats={soloStatsState.stats} rates={soloStatsState.rates} />}
           {view === "solo-overview" && !soloStatsState.stats && soloStatsState.status === "error" && <Notice tone="danger" title="Solo API error" body={`${soloStatsState.error}. Check VITE_SOLO_STATS_URL or /api/solo/stats proxy.`} />}
+          {view === "hashdraw" && <Hashdraw />}
           {stats && view === "miners" && <Miners miners={filteredMiners} />}
           {stats && view === "miner" && (
             <MinerDetail
@@ -811,6 +818,20 @@ function StatusPill({ status, stale }) {
   );
 }
 
+function PoolAnnouncement() {
+  return (
+    <section className="pool-announcement" aria-label="Pool announcement">
+      <div className="pool-announcement-icon">
+        <Megaphone size={18} />
+      </div>
+      <div>
+        <strong>Install the new miner</strong>
+        <p>Older miner shares may be rejected often. Update to {MINER_RELEASE_TAG} before mining on the pool.</p>
+      </div>
+    </section>
+  );
+}
+
 function Overview({ title = "Pool Overview", modeLabel = "pool", stats, rates }) {
   const effort = currentEffort(stats);
   const poolHashrate = poolHashrateFromStats(stats, rates.pool);
@@ -827,6 +848,7 @@ function Overview({ title = "Pool Overview", modeLabel = "pool", stats, rates })
           <div><dt>Accepted blocks</dt><dd>{formatNumber(stats.total_blocks)}</dd></div>
         </dl>
       </Panel>
+      {modeLabel === "pool" && <PoolAnnouncement />}
       <section className="metric-grid">
         <MetricCard
           icon={Gauge}
@@ -928,6 +950,7 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
         <div className="miner-detail-head">
           <code className="long-code">{displayMinerAddress(address) || "No miner address provided"}</code>
         </div>
+        {modeLabel === "pool" && <PoolAnnouncement />}
         <Notice
           tone="danger"
           title="Miner not found"
@@ -983,6 +1006,7 @@ function MinerDetail({ miner, address, stats, rates, modeLabel = "pool", bookmar
       <Panel title={`Miner Details (${modeLabel})`} icon={Users} action={<div className="panel-actions">{bookmarkAction}<button className="secondary-button" onClick={onBack}>Back</button></div>}>
         <code className="long-code">{displayMinerAddress(miner)}</code>
       </Panel>
+      {modeLabel === "pool" && <PoolAnnouncement />}
       <section className="metric-grid">
         <MetricCard icon={Gauge} label="Live Hashrate" value={formatLiveHashrate(liveHashrate)} hint="60s rolling share estimate" tone="green" />
         <MetricCard
@@ -1053,6 +1077,564 @@ function BlocksView({ blocks }) {
   );
 }
 
+function Hashdraw() {
+  const [selectedRound, setSelectedRound] = useState(null);
+  const [historyIndex, setHistoryIndex] = useState(0);
+  const [rollLookupOpen, setRollLookupOpen] = useState(false);
+  const [participateOpen, setParticipateOpen] = useState(false);
+  const [savedEntry, setSavedEntry] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem(HASHDRAW_ENTRY_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [hashdrawData, setHashdrawData] = useState(null);
+  const [hashdrawHistory, setHashdrawHistory] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const [statusRes, historyRes] = await Promise.all([
+          fetch(`${HASHDRAW_API_URL}/status`, { cache: "no-store" }),
+          fetch(`${HASHDRAW_API_URL}/history`, { cache: "no-store" }),
+        ]);
+        if (!statusRes.ok || !historyRes.ok) throw new Error("Hashdraw backend unavailable");
+        const [statusJson, historyJson] = await Promise.all([statusRes.json(), historyRes.json()]);
+        if (!cancelled) {
+          setHashdrawData(statusJson);
+          setHashdrawHistory(historyJson);
+        }
+      } catch {
+        if (!cancelled) {
+          setHashdrawData(null);
+          setHashdrawHistory(null);
+        }
+      }
+    };
+    load();
+    const timer = window.setInterval(load, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const liveRound = hashdrawData?.current_round;
+  const participants = liveRound
+    ? (liveRound.participants || []).map((participant) => ({
+      address: participant.address,
+      gmds: Number(participant.total_gmds || 0),
+      rolls: Number(participant.rolls || 0),
+    }))
+    : HASHDRAW_ROUND.participants.map(([address, gmds]) => ({
+      address,
+      gmds,
+      rolls: Math.floor(gmds),
+    }));
+  const activeParticipants = participants.filter((participant) => participant.rolls > 0);
+  const totalGmds = liveRound ? Number(liveRound.total_received_mds || 0) / HASHDRAW_MDS_PER_GMDS : participants.reduce((sum, participant) => sum + participant.gmds, 0);
+  const poolBalanceMds = BigInt(hashdrawData?.deposit_balance_mds || 0);
+  const poolBalanceGmds = Number(poolBalanceMds) / HASHDRAW_MDS_PER_GMDS;
+  const rollSizeGmds = Number(hashdrawData?.roll_size_mds || HASHDRAW_MDS_PER_GMDS) / HASHDRAW_MDS_PER_GMDS;
+  const rollSizeLabel = `Minimum ${formatNumber(rollSizeGmds, rollSizeGmds < 1 ? 3 : 2)} gMDS`;
+  const totalRolls = liveRound ? Number(liveRound.total_rolls || 0) : participants.reduce((sum, participant) => sum + participant.rolls, 0);
+  const pendingRolls = liveRound ? Number(liveRound.pending_rolls || 0) : 0;
+  const resolvedRolls = liveRound ? Number(liveRound.resolved_rolls || 0) : 0;
+  const winOdds = Number(hashdrawData?.win_odds || 10000);
+  const winnerValue = poolBalanceMds * 9n / 10n;
+  const carryValue = poolBalanceMds / 20n;
+  const seedCommitment = liveRound?.seed_commitment || HASHDRAW_ROUND.seedCommitment;
+  const anchorBlock = liveRound?.anchor_block || HASHDRAW_ROUND.futureBlockHeight;
+  const roundState = liveRound?.state?.toLowerCase() || "waiting";
+  const hasHashdrawServerData = Boolean(liveRound);
+  const isRoundEnded = ["settling", "consolidating", "cooldown", "closed", "settled"].includes(roundState);
+  const isRoundSettling = roundState === "settling";
+  const isRoundConsolidating = roundState === "consolidating";
+  const isRoundCooldown = roundState === "cooldown";
+  const isRoundOpen = roundState === "open";
+  const isRoundPending = !hasHashdrawServerData || roundState === "waiting";
+  const openingBlock = Number(liveRound?.next_round_start_block || liveRound?.start_block || HASHDRAW_ROUND.futureBlockHeight);
+  const openedBlock = Number(liveRound?.start_block || HASHDRAW_ROUND.futureBlockHeight);
+  const statusLabel = isRoundPending ? "Opening soon" : (isRoundOpen ? "Open" : (isRoundSettling ? "Payout" : (isRoundConsolidating ? "Optimizing" : (isRoundCooldown ? "Cooldown" : "Opening"))));
+  const statusValue = isRoundPending
+    ? (openingBlock > 0 ? `Starts at #${formatNumber(openingBlock)}` : "Waiting")
+    : (isRoundOpen ? `Since #${formatNumber(openedBlock)}` : (isRoundSettling ? "Pending" : (isRoundConsolidating ? "Wallet cleanup" : (openingBlock > 0 ? `Block #${formatNumber(openingBlock)}` : "Block n/a"))));
+  const statusHint = liveRound
+    ? (isRoundPending ? `round #${formatNumber(liveRound.id)}` : (isRoundSettling ? "waiting for payout tx" : (isRoundConsolidating ? "reducing wallet fragments" : (isRoundEnded ? `round #${formatNumber(liveRound.id)} ended` : `${formatNumber(pendingRolls)} pending rolls`))))
+    : "waiting for server";
+  const isRoundPaused = isRoundSettling || isRoundConsolidating;
+  const participantLabel = isRoundPaused ? "Winner decided" : (isRoundPending ? "Opening soon" : "Participants");
+  const participantValue = isRoundPaused ? "Paused" : (isRoundPending ? "Opening soon" : formatNumber(activeParticipants.length));
+  const participantHint = isRoundPaused ? "do not deposit now" : (isRoundPending ? "Waiting for the first open round" : `${formatNumber(totalRolls)} rolls, ${formatNumber(resolvedRolls)} checked`);
+  const poolLabel = isRoundSettling ? "Payout Pending" : (isRoundConsolidating ? "Wallet Cleanup" : (isRoundPending ? "Opening soon" : "Pool Size"));
+  const poolValue = isRoundPending ? "Opening soon" : formatGmdsDecimal(poolBalanceGmds);
+  const poolHint = isRoundSettling ? "winner has been found" : (isRoundConsolidating ? "reducing UTXOs before next round" : undefined);
+  const winnerLabel = isRoundPaused ? "Winning Share" : (isRoundPending ? "Opening soon" : "Winner Share");
+  const winnerShareValue = isRoundPending ? "Opening soon" : formatGmds(winnerValue);
+  const winnerHint = isRoundSettling ? "awaiting payout tx" : (isRoundConsolidating ? "payout done, cleanup pending" : (isRoundPending ? "Waiting for the first open round" : "90% of pool balance"));
+  const topParticipants = [...participants]
+    .sort((a, b) => b.gmds - a.gmds)
+    .slice(0, 10);
+  const roundHistory = hashdrawHistory
+    ? hashdrawHistory
+      .filter((round) => round.settlement)
+      .slice(0, 10)
+      .map((round) => ({
+        id: round.id,
+        winningRoll: round.settlement.winning_roll,
+        winnerAddress: round.settlement.winner_address,
+        payoutTx: round.settlement.payout_tx,
+        payoutPending: round.settlement.payout_tx === "pending" || String(round.settlement.payout_tx || "").startsWith("commit:"),
+        revealedSeedHash: round.settlement.revealed_seed_hash,
+        seedCommitment: round.settlement.seed_commitment,
+        anchorBlock: round.settlement.anchor_block,
+        anchorBlockHash: round.settlement.anchor_block_hash,
+      }))
+    : HASHDRAW_ROUND_HISTORY;
+  const activeHistoryRound = roundHistory[historyIndex] || roundHistory[0] || null;
+  useEffect(() => {
+    setHistoryIndex((index) => Math.min(index, Math.max(roundHistory.length - 1, 0)));
+  }, [roundHistory.length]);
+  function rememberEntry(entry) {
+    setSavedEntry(entry);
+    try {
+      window.localStorage.setItem(HASHDRAW_ENTRY_KEY, JSON.stringify(entry));
+    } catch {
+      // Browser storage can fail in private contexts; the generated entry still works for this session.
+    }
+  }
+
+  return (
+    <div className="stack">
+      <Panel title="Hashdraw" icon={Gem}>
+        <div className={`hashdraw-participate ${isRoundPaused ? "settling" : ""}`}>
+          <div className="hashdraw-address-main">
+            <span>Participate</span>
+            {isRoundPaused ? (
+              <>
+                <strong>{isRoundConsolidating ? "Payout complete. Wallet cleanup pending." : "Winner found. Payout pending."}</strong>
+                <code>Deposits are paused until the next round opens.</code>
+              </>
+            ) : savedEntry?.deposit_address && isRoundOpen ? (
+              <>
+                <strong>Your deposit address:</strong>
+                <code>{savedEntry.deposit_address}</code>
+              </>
+            ) : (
+              <strong>{isRoundPending ? "Opening soon" : "Create a deposit address tied to your payout wallet."}</strong>
+            )}
+            <div className="hashdraw-address-meta">
+              {isRoundPaused ? (
+                <>
+                  <strong>Do not deposit</strong>
+                  <strong>Winner decided</strong>
+                  <strong>{isRoundConsolidating ? "Cleanup pending" : "Payout pending"}</strong>
+                </>
+              ) : isRoundOpen ? (
+                <>
+                  <strong>{rollSizeLabel}</strong>
+                  <strong>Permanent</strong>
+                  {savedEntry?.payout_address && <strong>Pays {shortHash(savedEntry.payout_address, 12, 8)}</strong>}
+                </>
+              ) : (
+                <strong>Opening soon</strong>
+              )}
+            </div>
+          </div>
+          <div className="hashdraw-action-row">
+            {savedEntry?.deposit_address && isRoundOpen && <CopyButton value={savedEntry.deposit_address} />}
+            <button className="primary-button hashdraw-lookup-button" onClick={() => setParticipateOpen(true)} disabled={isRoundPaused}>
+              <Gem size={15} />
+              <span>{isRoundPaused ? "Paused" : (savedEntry?.deposit_address ? "Change" : "Participate")}</span>
+            </button>
+            <button className="secondary-button hashdraw-lookup-button" onClick={() => setRollLookupOpen(true)}>
+              <Search size={15} />
+              <span>Check rolls</span>
+            </button>
+          </div>
+        </div>
+        <section className="metric-grid">
+          <MetricCard
+            icon={Users}
+            label={participantLabel}
+            value={participantValue}
+            hint={participantHint}
+            tone={isRoundPaused ? "amber" : "green"}
+          />
+          <MetricCard
+            icon={Wallet}
+            label={poolLabel}
+            value={poolValue}
+            hint={poolHint}
+            tone={isRoundPaused ? "amber" : ""}
+          />
+          <MetricCard
+            icon={Trophy}
+            label={winnerLabel}
+            value={winnerShareValue}
+            hint={winnerHint}
+            tone="green"
+          />
+          <MetricCard icon={Timer} label={statusLabel} value={statusValue} hint={statusHint} tone="amber" />
+        </section>
+      </Panel>
+
+      <Panel title="Top Participants" icon={Users}>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Address</th>
+                <th>Total</th>
+                <th>Rolls</th>
+              </tr>
+            </thead>
+            <tbody>
+              {topParticipants.map((participant) => (
+                <tr key={participant.address}>
+                  <td><code>{shortHash(participant.address, 14, 10)}</code></td>
+                  <td>{formatGmdsDecimal(participant.gmds)}</td>
+                  <td>{formatNumber(participant.rolls)}</td>
+                </tr>
+              ))}
+              {!topParticipants.length && <EmptyRow cols={3} text="No Hashdraw deposits yet." />}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
+
+      <section className="hashdraw-grid">
+        <Panel title="Round Split" icon={Wallet}>
+          <div className="split-list">
+            <div><span>{isRoundPaused ? "Winner decided" : "Winner"}</span><strong>{isRoundPending ? "Opening soon" : formatGmds(winnerValue)}</strong></div>
+            <div><span>{isRoundPaused ? "Next round paused" : "Next round"}</span><strong>{isRoundSettling ? "Payout first" : (isRoundConsolidating ? "Cleanup first" : (isRoundPending ? "Opening soon" : formatGmds(carryValue)))}</strong></div>
+            <div><span>Dev / pool</span><strong>{isRoundPending ? "Opening soon" : formatGmds(carryValue)}</strong></div>
+          </div>
+        </Panel>
+        <Panel title="Verification" icon={ShieldCheck}>
+          <div className="verify-stack">
+            <div className="verify-code">
+              <span>Seed commitment</span>
+              <code>{isRoundPending ? "waiting.." : (hasHashdrawServerData ? seedCommitment : "Waiting for server")}</code>
+            </div>
+            <dl className="detail-list">
+              <div><dt>Challenge block</dt><dd>{isRoundPending ? "waiting.." : (hasHashdrawServerData ? `#${formatNumber(anchorBlock)}` : "Waiting for server")}</dd></div>
+              <div><dt>Roll odds</dt><dd>{isRoundPending ? "waiting.." : `1 / ${formatNumber(winOdds)}`}</dd></div>
+            </dl>
+          </div>
+        </Panel>
+      </section>
+      <Panel title="FAQ" icon={ShieldCheck}>
+        <div className="faq-list">
+          <details>
+            <summary>How do I participate?</summary>
+            <p>Open Participate, enter your payout address, then send gMDS to the deposit address shown for you. Keep that deposit address; it stays tied to your payout wallet.</p>
+          </details>
+          <details>
+            <summary>How are rolls counted?</summary>
+            <p>All outputs from the same deposit are grouped together, then divided by the minimum roll size. Extra dust below one full roll stays in the pool.</p>
+          </details>
+          <details>
+            <summary>How is the winning roll made?</summary>
+            <p>Each roll hashes the secret seed, result block hash, round id, grouped deposit ids, payout address, and roll index. The first 8 bytes are taken modulo the odds. A value of 0 wins.</p>
+          </details>
+          <details>
+            <summary>How can I verify fairness?</summary>
+            <p>The seed commitment is published before rolls resolve. After a win, the revealed seed hash must match that commitment, and the public result block hash lets anyone recompute the same roll values.</p>
+          </details>
+          <details>
+            <summary>When should I not deposit?</summary>
+            <p>Do not deposit while a winner is decided, payout is pending, wallet cleanup is running, or the round is not open. The page pauses participation during those states.</p>
+          </details>
+          <details>
+            <summary>Is Hashdraw beta?</summary>
+            <p>Yes. Hashdraw is still beta software. Participate only with funds you are willing to risk while the system is being tested and improved.</p>
+          </details>
+          <details>
+            <summary>When is payout final?</summary>
+            <p>A commit is not final. Hashdraw waits for the reveal/transfer to complete before starting cooldown for the next round.</p>
+          </details>
+          <details>
+            <summary>Why does wallet cleanup happen?</summary>
+            <p>After payout, leftover coins can be split into many UTXOs. Cleanup reduces fragments before the next round so later payouts stay smoother.</p>
+          </details>
+        </div>
+      </Panel>
+      <Panel title="Round History" icon={Trophy}>
+        <div className="round-history-shell">
+          <div className="round-history-nav">
+            <span>{roundHistory.length ? `${formatNumber(historyIndex + 1)} / ${formatNumber(roundHistory.length)}` : "0 / 0"}</span>
+            <div>
+              <button
+                className="icon-btn compact"
+                type="button"
+                aria-label="Previous Hashdraw round"
+                disabled={!roundHistory.length || historyIndex <= 0}
+                onClick={() => setHistoryIndex((index) => Math.max(0, index - 1))}
+              >
+                &lt;
+              </button>
+              <button
+                className="icon-btn compact"
+                type="button"
+                aria-label="Next Hashdraw round"
+                disabled={!roundHistory.length || historyIndex >= roundHistory.length - 1}
+                onClick={() => setHistoryIndex((index) => Math.min(roundHistory.length - 1, index + 1))}
+              >
+                &gt;
+              </button>
+            </div>
+          </div>
+          {activeHistoryRound ? (
+            <button className="round-card round-card-featured" onClick={() => setSelectedRound(activeHistoryRound)}>
+              <div className="round-card-head">
+                <strong>Round #{formatNumber(activeHistoryRound.id)}</strong>
+                <span>roll {formatNumber(activeHistoryRound.winningRoll)}</span>
+              </div>
+              <dl>
+                <div><dt>Winner</dt><dd>{shortHash(activeHistoryRound.winnerAddress, 12, 8)}</dd></div>
+                <div><dt>Payout tx</dt><dd>{activeHistoryRound.payoutPending ? "pending" : shortHash(activeHistoryRound.payoutTx, 12, 8)}</dd></div>
+                <div><dt>Revealed seed hash</dt><dd>{shortHash(activeHistoryRound.revealedSeedHash, 12, 8)}</dd></div>
+              </dl>
+            </button>
+          ) : (
+            <p className="empty-text">No settled Hashdraw rounds yet.</p>
+          )}
+        </div>
+      </Panel>
+      {selectedRound && <HashdrawRoundModal round={selectedRound} onClose={() => setSelectedRound(null)} />}
+      {participateOpen && <HashdrawParticipateModal initialEntry={savedEntry} rollSizeLabel={rollSizeLabel} onEntryReady={rememberEntry} onClose={() => setParticipateOpen(false)} />}
+      {rollLookupOpen && <HashdrawRollLookupModal initialAddress={savedEntry?.payout_address || ""} autoRun={Boolean(savedEntry?.payout_address)} onClose={() => setRollLookupOpen(false)} />}
+    </div>
+  );
+}
+
+function HashdrawRollLookupModal({ onClose, initialAddress = "", autoRun = false }) {
+  const [address, setAddress] = useState(initialAddress);
+  const [status, setStatus] = useState("idle");
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState("");
+
+  async function lookupAddress(rawAddress) {
+    const normalized = rawAddress.trim().toLowerCase();
+    if (!/^[a-f0-9]{64,72}$/.test(normalized)) {
+      setError("Enter a 64 or 72 character Midstate address.");
+      setResult(null);
+      setStatus("idle");
+      return;
+    }
+    setStatus("loading");
+    setError("");
+    setResult(null);
+    try {
+      const response = await fetch(`${HASHDRAW_API_URL}/address/${normalized}`, { cache: "no-store" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      setResult(await response.json());
+      setStatus("ready");
+    } catch {
+      setError("No roll history found for that address yet.");
+      setStatus("idle");
+    }
+  }
+
+  function lookup(event) {
+    event.preventDefault();
+    lookupAddress(address);
+  }
+
+  useEffect(() => {
+    if (autoRun && initialAddress) lookupAddress(initialAddress);
+  }, [autoRun, initialAddress]);
+
+  const rounds = result?.rounds || [];
+  const wonRounds = rounds.filter((round) => round.won);
+
+  return (
+    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+      <section className="confirm-modal" role="dialog" aria-modal="true" aria-label="Check Hashdraw rolls" onClick={(event) => event.stopPropagation()}>
+        <div className="confirm-head">
+          <div>
+            <Search size={18} />
+            <h2>Check Rolls</h2>
+          </div>
+          <button className="icon-btn" onClick={onClose} title="Close roll lookup">
+            <X size={18} />
+          </button>
+        </div>
+        <form className="roll-lookup-form" onSubmit={lookup}>
+          <label>
+            <span>Your address</span>
+            <input value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Paste Midstate address" />
+          </label>
+          <button className="secondary-button" type="submit" disabled={status === "loading"}>
+            {status === "loading" ? "Checking..." : "Check"}
+          </button>
+        </form>
+        {error && <p className="empty-text">{error}</p>}
+        {result && (
+          <div className="roll-lookup-result">
+            <section className="metric-grid">
+              <MetricCard icon={Wallet} label="Deposited" value={formatGmdsDecimal(result.total_gmds, 3)} hint={`${formatNumber(result.total_rolls)} total rolls`} />
+              <MetricCard icon={Trophy} label="Won" value={formatNumber(wonRounds.length)} hint={wonRounds.length ? "winning round found" : "no win yet"} tone={wonRounds.length ? "green" : ""} />
+            </section>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Round</th>
+                    <th>Deposit</th>
+                    <th>Rolls</th>
+                    <th>Result block</th>
+                    <th>Progress</th>
+                    <th>Result</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rounds.map((round) => (
+                    <tr key={round.deposit_id || `${round.round_id}-${round.anchor_block}-${round.total_mds}`}>
+                      <td>#{formatNumber(round.round_id)}</td>
+                      <td>{formatGmdsDecimal(round.total_gmds, 3)}</td>
+                      <td>{formatNumber(round.rolls)}</td>
+                      <td>{round.anchor_block ? `#${formatNumber(round.anchor_block)}` : "n/a"}</td>
+                      <td>
+                        {Number(round.pending_rolls || 0) > 0
+                          ? `${formatNumber(Math.min(Number(round.progress_blocks ?? round.confirmations ?? 0), Number(round.progress_total_blocks || 6)))}/${formatNumber(Number(round.progress_total_blocks || 6))}`
+                          : "Done"}
+                      </td>
+                      <td>
+                        {round.won
+                          ? `Won ${formatGmds(round.payout_mds)}`
+                          : (Number(round.pending_rolls || 0) > 0 ? "Pending" : "No win")}
+                      </td>
+                    </tr>
+                  ))}
+                  {!rounds.length && <EmptyRow cols={6} text="No deposits found for this address." />}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function HashdrawParticipateModal({ onClose, initialEntry, rollSizeLabel = "Minimum 1 gMDS", onEntryReady }) {
+  const [payoutAddress, setPayoutAddress] = useState(initialEntry?.payout_address || "");
+  const [status, setStatus] = useState("idle");
+  const [entry, setEntry] = useState(initialEntry || null);
+  const [error, setError] = useState("");
+
+  async function createEntry(event) {
+    event.preventDefault();
+    const normalized = payoutAddress.trim().toLowerCase();
+    if (!/^[a-f0-9]{64,72}$/.test(normalized)) {
+      setError("Enter a 64 or 72 character Midstate address.");
+      setEntry(null);
+      return;
+    }
+    setStatus("loading");
+    setError("");
+    setEntry(null);
+    try {
+      const response = await fetch(`${HASHDRAW_API_URL}/entry`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ payout_address: normalized }),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
+      setEntry(data);
+      onEntryReady?.(data);
+      setStatus("ready");
+    } catch (err) {
+      setError(err.message || "Could not create Hashdraw entry.");
+      setStatus("idle");
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+      <section className="confirm-modal" role="dialog" aria-modal="true" aria-label="Participate in Hashdraw" onClick={(event) => event.stopPropagation()}>
+        <div className="confirm-head">
+          <div>
+            <Gem size={18} />
+            <h2>Participate</h2>
+          </div>
+          <button className="icon-btn" onClick={onClose} title="Close participate">
+            <X size={18} />
+          </button>
+        </div>
+        <form className="participate-form" onSubmit={createEntry}>
+          <label className="participate-field">
+            <span>Payout address</span>
+            <input value={payoutAddress} onChange={(event) => setPayoutAddress(event.target.value)} placeholder="Paste your payout address" />
+          </label>
+          <button className="primary-button participate-submit" type="submit" disabled={status === "loading"}>
+            <Gem size={15} />
+            <span>{status === "loading" ? "Creating..." : (entry ? "Update" : "Create")}</span>
+          </button>
+        </form>
+        {error && <p className="empty-text">{error}</p>}
+        {entry && (
+          <div className="participate-result">
+            <div className="participate-result-head">
+              <div>
+                <Wallet size={17} />
+                <span>Deposit address</span>
+              </div>
+              <CopyButton value={entry.deposit_address} />
+            </div>
+            <div className="participate-address">
+              <code>{entry.deposit_address}</code>
+            </div>
+            <div className="hashdraw-address-meta participate-meta">
+              <strong>{rollSizeLabel}</strong>
+              <strong>Reusable</strong>
+              <strong>Pays {shortHash(entry.payout_address, 12, 8)}</strong>
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function HashdrawRoundModal({ round, onClose }) {
+  const payoutLabel = round.payoutPending ? "pending" : round.payoutTx;
+  return (
+    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+      <section className="confirm-modal" role="dialog" aria-modal="true" aria-label={`Hashdraw round ${round.id} confirmation`} onClick={(event) => event.stopPropagation()}>
+        <div className="confirm-head">
+          <div>
+            <Trophy size={18} />
+            <h2>Round #{formatNumber(round.id)}</h2>
+          </div>
+          <button className="icon-btn" onClick={onClose} title="Close confirmation">
+            <X size={18} />
+          </button>
+        </div>
+        <dl className="confirm-list">
+          <div><dt>Winning roll</dt><dd>{formatNumber(round.winningRoll)}</dd></div>
+          <div><dt>Winner</dt><dd><code>{round.winnerAddress}</code></dd></div>
+          <div><dt>Payout tx</dt><dd><code>{payoutLabel}</code></dd></div>
+          <div><dt>Revealed seed hash</dt><dd><code>{round.revealedSeedHash}</code></dd></div>
+          <div><dt>Seed commitment</dt><dd><code>{round.seedCommitment}</code></dd></div>
+          <div><dt>Winning anchor</dt><dd>#{formatNumber(round.anchorBlock)}</dd></div>
+          <div><dt>Anchor hash</dt><dd><code>{round.anchorBlockHash}</code></dd></div>
+        </dl>
+        <ol className="verify-steps">
+          <li>Confirm the revealed seed hash equals the seed commitment.</li>
+          <li>Use the anchor block hash and round number to recompute the draw hash.</li>
+          <li>Apply modulo total rolls and match the winning roll to the deposit list.</li>
+        </ol>
+      </section>
+    </div>
+  );
+}
+
 function Connect() {
   const [platform, setPlatform] = useState("linux");
   const [miningMode, setMiningMode] = useState("pool");
@@ -1071,10 +1653,20 @@ function Connect() {
   -a ${payoutAddress} \`
   -w ${workerName}`;
   const command = platform === "windows" ? windowsCommand : linuxCommand;
+  const linuxInstallCommand = `rm -rf midstate-native-cuda-miner-linux-x86_64-cuda12 midstate-native-cuda-miner-linux-x86_64-cuda12.tar.gz
+wget -O midstate-native-cuda-miner-linux-x86_64-cuda12.tar.gz ${MINER_DOWNLOADS[0].href}
+tar -xzf midstate-native-cuda-miner-linux-x86_64-cuda12.tar.gz
+cd midstate-native-cuda-miner-linux-x86_64-cuda12
+chmod +x ./midstate-native-cuda-miner`;
+  const windowsInstallCommand = `Invoke-WebRequest -Uri "${MINER_DOWNLOADS[1].href}" -OutFile "midstate-native-cuda-miner-windows-x86_64-cuda12.zip"
+Expand-Archive -Force "midstate-native-cuda-miner-windows-x86_64-cuda12.zip" ".\\midstate-native-cuda-miner-windows-x86_64-cuda12"
+cd .\\midstate-native-cuda-miner-windows-x86_64-cuda12`;
+  const installCommand = platform === "windows" ? windowsInstallCommand : linuxInstallCommand;
 
   return (
     <div className="stack">
       <Panel title="Connect Miner" icon={Terminal} action={<CopyButton value={command} />}>
+        <PoolAnnouncement />
         <div className="platform-picker" role="tablist" aria-label="Mining mode">
           {MINING_MODES.map((item) => (
             <button
@@ -1103,7 +1695,7 @@ function Connect() {
         </div>
         <a className="download-button" href={download.href} rel="noreferrer" target="_blank">
           <Download size={16} />
-          <span>Download for {download.label}</span>
+          <span>Download miner {MINER_RELEASE_TAG} for {download.label}</span>
         </a>
         <div className="connection-fields">
           <label>
@@ -1126,7 +1718,20 @@ function Connect() {
             <span>{mode.description}</span>
           </div>
         </div>
-        <pre className="command-block">{command}</pre>
+        <div className="command-section">
+          <div className="command-section-head">
+            <strong>Install</strong>
+            <CopyButton value={installCommand} />
+          </div>
+          <pre className="command-block">{installCommand}</pre>
+        </div>
+        <div className="command-section">
+          <div className="command-section-head">
+            <strong>Run</strong>
+            <CopyButton value={command} />
+          </div>
+          <pre className="command-block">{command}</pre>
+        </div>
       </Panel>
       <Panel title="Miner Settings" icon={Gauge}>
         <div className="option-list">
